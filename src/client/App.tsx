@@ -1,0 +1,172 @@
+import { useEffect, useState } from "react";
+import qrcode from "qrcode-generator";
+import { MAX_PLAYERS, MIN_PLAYERS } from "../game/config";
+import { CODE_CHARS, CODE_RE, NAME_MAX } from "../game/protocol";
+import { Animal, TagShape } from "./art";
+import { Game } from "./Game";
+import { createRoom, store, useRoom, type RoomLink } from "./net";
+import { errors } from "./strings";
+import { RulesSheet } from "./ui";
+
+const codeFromUrl = () => {
+  const c = decodeURIComponent(location.pathname.slice(1)).toUpperCase();
+  return CODE_RE.test(c) ? c : null;
+};
+
+export function App() {
+  const [code, setCode] = useState(codeFromUrl);
+  useEffect(() => {
+    const f = () => setCode(codeFromUrl());
+    window.addEventListener("popstate", f);
+    return () => window.removeEventListener("popstate", f);
+  }, []);
+  const go = (c: string | null) => { history.pushState(null, "", c ? `/${c}` : "/"); setCode(c); };
+  return code ? <Room key={code} code={code} exit={() => go(null)} /> : <Home open={go} />;
+}
+
+function Home({ open }: { open: (c: string) => void }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [rules, setRules] = useState(false);
+  const start = async () => {
+    setBusy(true); setProblem("");
+    try { open(await createRoom()); } catch { setProblem("Couldn't create a game. Check your connection and try again."); setBusy(false); }
+  };
+  return (
+    <main className="home">
+      <div className="parade" aria-hidden><Animal id="goat" size={92} /><Animal id="cow" size={148} /><Animal id="pig" size={98} /></div>
+      <h1>Barn Bluff</h1>
+      <p className="lede">Bid for animals, bluff your friends, and finish with the best barn. For 3 to 5 players.</p>
+      <button className="go" onClick={start} disabled={busy}>{busy ? "Creating your game" : "Start a new game"}</button>
+      <form className="join" onSubmit={(e) => { e.preventDefault(); if (CODE_RE.test(code)) open(code); else setProblem("Codes are 4 letters. Check it with whoever invited you."); }}>
+        <label htmlFor="code">Have a code?</label>
+        <div>
+          <input id="code" value={code} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} placeholder="Code"
+            onChange={(e) => { setProblem(""); setCode([...e.target.value.toUpperCase()].filter((c) => CODE_CHARS.includes(c)).join("")); }} />
+          <button type="submit">Join</button>
+        </div>
+      </form>
+      {problem && <p className="problem" role="alert">{problem}</p>}
+      <button className="plain" onClick={() => setRules(true)}>How to play</button>
+      {rules && <RulesSheet onClose={() => setRules(false)} />}
+    </main>
+  );
+}
+
+function Room({ code, exit }: { code: string; exit: () => void }) {
+  const link = useRoom(code);
+  const { room, connected, error } = link;
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!error || error.code === "no_room") return;
+    setToast(errors[error.code]);
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [error]);
+
+  let body;
+  if (error?.code === "no_room") {
+    body = <main className="home"><h1>No game here</h1><p className="lede">{errors.no_room}</p><button className="go" onClick={exit}>Go to the start</button></main>;
+  } else if (!room) {
+    body = <main className="home"><p className="lede">Opening game {code}</p></main>;
+  } else if (room.game) body = <Game link={link} />;
+  else if (room.me === null) body = room.started ? <Claim link={link} exit={exit} /> : <Enter link={link} />;
+  else body = <Lobby link={link} exit={exit} />;
+
+  return (
+    <>
+      {body}
+      {room && !connected && <div className="offline" role="status">Reconnecting</div>}
+      {toast && <div className="toast" role="alert">{toast}</div>}
+    </>
+  );
+}
+
+function Enter({ link }: { link: RoomLink }) {
+  const [name, setName] = useState(store.get("bb-name") ?? "");
+  const seats = link.room!.seats;
+  return (
+    <main className="home">
+      <div className="tag"><TagShape /><b className="code">{link.room!.code}</b></div>
+      <h1>Join the game</h1>
+      <p className="lede">{seats.length ? `Already here: ${seats.map((s) => s.name).join(", ")}.` : "You're the first one here."}</p>
+      <form className="join" onSubmit={(e) => { e.preventDefault(); store.set("bb-name", name.trim()); link.send({ t: "join", name }); }}>
+        <label htmlFor="name">Your name</label>
+        <div>
+          <input id="name" value={name} maxLength={NAME_MAX} autoComplete="nickname" onChange={(e) => setName(e.target.value)} />
+          <button type="submit" disabled={!name.trim()}>Join</button>
+        </div>
+      </form>
+    </main>
+  );
+}
+
+function Claim({ link, exit }: { link: RoomLink; exit: () => void }) {
+  const away = link.room!.seats.map((s, i) => ({ ...s, i })).filter((s) => !s.online);
+  return (
+    <main className="home">
+      <h1>Already started</h1>
+      <p className="lede">{away.length ? "If you were playing in another browser, take your place back. Everyone will be told." : "Everyone in this game is connected. Ask them to invite you to the next one."}</p>
+      {away.map((s) => <button key={s.i} className="go" onClick={() => link.send({ t: "claim", seat: s.i })}>I'm {s.name}</button>)}
+      <button className="plain" onClick={exit}>Go to the start</button>
+    </main>
+  );
+}
+
+function Qr({ url }: { url: string }) {
+  const q = qrcode(0, "M");
+  q.addData(url); q.make();
+  const n = q.getModuleCount();
+  let d = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x} ${y}h1v1h-1z`;
+  return <svg className="qr" viewBox={`-2 -2 ${n + 4} ${n + 4}`} role="img" aria-label="QR code to join this game"><path d={`M-2-2h${n + 4}v${n + 4}h-${n + 4}z`} fill="#fff" /><path d={d} fill="#14284b" shapeRendering="crispEdges" /></svg>;
+}
+
+function Lobby({ link, exit }: { link: RoomLink; exit: () => void }) {
+  const room = link.room!;
+  const url = `${location.origin}/${room.code}`;
+  const [copied, setCopied] = useState(false);
+  const [rules, setRules] = useState(false);
+  const host = room.me === room.host;
+  const missing = MIN_PLAYERS - room.seats.length;
+  const share = async () => {
+    if (navigator.share) {
+      try { await navigator.share({ title: "Barn Bluff", text: `Join my Barn Bluff game. The code is ${room.code}.`, url }); return; }
+      catch (e) { if ((e as Error).name === "AbortError") return; }
+    }
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { /* the link is shown on screen */ }
+  };
+  return (
+    <main className="lobby">
+      <div className="invite">
+        <div className="tag"><TagShape /><b className="code">{room.code}</b></div>
+        <Qr url={url} />
+      </div>
+      <button className="second" onClick={share}>{copied ? "Link copied" : "Invite friends"}</button>
+      <p className="url">{url.replace(/^https?:\/\//, "")}</p>
+      <h2>Players</h2>
+      <ul className="seats">
+        {room.seats.map((s, i) => (
+          <li key={i}>
+            <span className={`dot p${i}`} />
+            <span className="who">{s.name}{i === room.me ? " (you)" : ""}</span>
+            <small>{s.bot ? "computer" : !s.online ? "offline" : i === room.host ? "host" : ""}</small>
+            {host && i !== room.me && <button className="plain" onClick={() => link.send({ t: "kick", seat: i })}>Remove</button>}
+          </li>
+        ))}
+      </ul>
+      {host && room.seats.length < MAX_PLAYERS && <button className="plain" onClick={() => link.send({ t: "bot" })}>Add a computer player</button>}
+      <div className="lobby-foot">
+        {host
+          ? <button className="go" disabled={missing > 0} onClick={() => link.send({ t: "start" })}>{missing > 0 ? `Waiting for ${missing} more` : "Start the game"}</button>
+          : <p className="lede">{room.seats[room.host]?.name} will start the game.</p>}
+        <div className="row">
+          <button className="plain" onClick={() => setRules(true)}>How to play</button>
+          <button className="plain" onClick={() => { link.send({ t: "leave" }); exit(); }}>Leave</button>
+        </div>
+      </div>
+      {rules && <RulesSheet onClose={() => setRules(false)} />}
+    </main>
+  );
+}

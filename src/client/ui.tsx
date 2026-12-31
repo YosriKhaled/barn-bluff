@@ -1,0 +1,114 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ANIMALS } from "../game/config";
+import { sortCards, sum } from "../game/engine";
+import { Animal, GROUND } from "./art";
+import { animalName, cap, cardsN } from "./strings";
+
+export function Sheet({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current?.focus(); }, []);
+  return (
+    <div className="sheet-back" onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}
+        onKeyDown={(e) => { if (e.key === "Escape") onClose?.(); }}>
+        <div className="sheet-head">
+          <h2>{title}</h2>
+          {onClose && <button className="plain" onClick={onClose}>Close</button>}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+const group = (cards: number[]) => {
+  const m = new Map<number, number>();
+  for (const c of sortCards(cards)) m.set(c, (m.get(c) ?? 0) + 1);
+  return [...m];
+};
+
+export function Notes({ cards, onTap, hint, empty }: { cards: number[]; onTap?: (v: number) => void; hint?: string; empty: string }) {
+  if (cards.length === 0) return <p className="notes-empty">{empty}</p>;
+  return (
+    <div className="notes">
+      {group(cards).map(([v, n]) => {
+        const body = <><b>{v}</b>{n > 1 && <i>×{n}</i>}</>;
+        const cls = `note v${v}${n > 1 ? " stack" : ""}`;
+        return onTap
+          ? <button key={v} className={cls} onClick={() => onTap(v)} aria-label={`${hint} ${v}, ${n} available`}>{body}</button>
+          : <span key={v} className={cls}>{body}</span>;
+      })}
+    </div>
+  );
+}
+
+/** My money, covered until pressed: people play this sitting next to each other. */
+export function Purse({ money }: { money: number[] }) {
+  const [held, setHeld] = useState(false);
+  const show = () => setHeld(true), hide = () => setHeld(false);
+  useEffect(() => { window.addEventListener("blur", hide); return () => window.removeEventListener("blur", hide); }, []);
+  return (
+    <button className="purse" onPointerDown={show} onPointerUp={hide} onPointerCancel={hide} onPointerLeave={hide}
+      onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); show(); } }} onKeyUp={hide} onBlur={hide}
+      onContextMenu={(e) => e.preventDefault()}>
+      {held
+        ? <><span className="purse-total">You have <b>{sum(money)}</b></span><Notes cards={money} empty="No money left" /></>
+        : <><span className="purse-total">Hold to see your money</span>
+          <span className="covers" aria-hidden>{money.slice(0, 12).map((_, i) => <span key={i} />)}</span>
+          <span className="purse-count">{cardsN(money.length)}</span></>}
+    </button>
+  );
+}
+
+/** Tap money across from your hand to the table, then confirm. */
+export function MoneyPicker({ money, start = [], need, table, confirm, onConfirm }: {
+  money: number[]; start?: number[]; need?: number; table: string; confirm: (cards: number[]) => string; onConfirm: (cards: number[]) => void;
+}) {
+  const [out, setOut] = useState<number[]>(start);
+  const [sent, setSent] = useState(false);
+  useEffect(() => { if (sent) { const t = setTimeout(() => setSent(false), 2500); return () => clearTimeout(t); } }, [sent]);
+  const left = [...money];
+  for (const c of out) { const i = left.indexOf(c); if (i >= 0) left.splice(i, 1); }
+  const total = sum(out);
+  const short = need !== undefined && total < need;
+  const back = (v: number) => { const o = [...out]; o.splice(o.indexOf(v), 1); setOut(o); };
+  return (
+    <div className="picker">
+      <div className="pile table">
+        <p>{table} <b>{total}</b></p>
+        <Notes cards={out} onTap={back} hint="Take back" empty="Tap your money below to add it here" />
+      </div>
+      <div className="pile">
+        <p>Still in your hand <b>{sum(left)}</b></p>
+        <Notes cards={left} onTap={(v) => setOut([...out, v])} hint="Add" empty="Nothing left in your hand" />
+      </div>
+      {need !== undefined && !short && total > need && <p className="warn">You're overpaying by {total - need}. There's no change.</p>}
+      <button className="go" disabled={short || sent} onClick={() => { setSent(true); onConfirm(out); }}>
+        {short ? `Add ${need! - total} more` : confirm(out)}
+      </button>
+    </div>
+  );
+}
+
+export function RulesSheet({ onClose }: { onClose: () => void }) {
+  return (
+    <Sheet title="How to play" onClose={onClose}>
+      <div className="rules">
+        <p>Collect complete sets of four matching animals. Only complete sets score.</p>
+        <h3>On your turn</h3>
+        <p><b>Run an auction.</b> The top animal is turned over and everyone else bids. When the clock runs out, take the winner's money or pay them that amount and keep the animal.</p>
+        <p><b>Or challenge for a trade.</b> Pick a player who has an animal you also have, and offer hidden money. They can accept your money, or make a hidden offer back. The higher offer wins the animal, and you each keep the money you were handed.</p>
+        <h3>Good to know</h3>
+        <p>There's no change, so small cards are precious. Zeros are for bluffing: people see how many cards you offer, not what they're worth.</p>
+        <p>You can bid more than you have. If you win and can't pay, everyone sees your money and the auction restarts.</p>
+        <p>If you both hold two of an animal, the trade is for both. If offers tie, the challenger offers again. If they tie twice, the challenger wins.</p>
+        <p>Each donkey gives everyone money: 50, then 100, 200 and 500.</p>
+        <h3>Scoring</h3>
+        <p>Add up your sets, then multiply by how many sets you have. Leftover money is worth nothing.</p>
+        <ul className="values">
+          {ANIMALS.map((a) => <li key={a.id}><span className="chip" style={{ background: GROUND[a.id] }}><Animal id={a.id} size={30} /></span>{cap(animalName[a.id])}<b>{a.value}</b></li>)}
+        </ul>
+      </div>
+    </Sheet>
+  );
+}

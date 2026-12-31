@@ -1,0 +1,104 @@
+import PartySocket from "partysocket";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ClientMessage, ErrorCode, RoomView, ServerMessage } from "../game/protocol";
+
+/** localStorage that never throws (private tabs, blocked storage). */
+export const store = {
+  get(k: string) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* not remembered */ } },
+};
+
+/** Secret that proves this browser owns its seat. Never shown to other players. */
+let token = store.get("bb-token");
+if (!token) {
+  token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
+  store.set("bb-token", token);
+}
+
+export interface RoomLink {
+  room: RoomView | null;
+  /** Add to the phone's clock to get server time. */
+  skew: number;
+  connected: boolean;
+  error: { code: ErrorCode; at: number } | null;
+  send: (m: ClientMessage) => void;
+}
+
+export function useRoom(code: string): RoomLink {
+  const [room, setRoom] = useState<RoomView | null>(null);
+  const [skew, setSkew] = useState(0);
+  const [connected, setConnected] = useState(false);
+  const [error, setError] = useState<RoomLink["error"]>(null);
+  const socket = useRef<PartySocket | null>(null);
+
+  useEffect(() => {
+    const ws = new PartySocket({ host: location.host, party: "room", room: code, minReconnectionDelay: 300, maxReconnectionDelay: 4000 });
+    socket.current = ws;
+    let heard = Date.now();
+    let probe: ReturnType<typeof setTimeout> | undefined;
+    const ping = () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const asked = Date.now();
+      ws.send("ping");
+      clearTimeout(probe);
+      // Phones often wake up with a dead socket that still looks open.
+      probe = setTimeout(() => { if (heard < asked) ws.reconnect(); }, 4000);
+    };
+    ws.addEventListener("open", () => {
+      setConnected(true);
+      ws.send(JSON.stringify({ t: "hello", token: token! } satisfies ClientMessage));
+      ping();
+    });
+    ws.addEventListener("close", () => setConnected(false));
+    ws.addEventListener("message", (e: MessageEvent) => {
+      heard = Date.now();
+      if (e.data === "pong") return;
+      const m = JSON.parse(e.data as string) as ServerMessage;
+      if (m.t === "room") { setRoom(m); setSkew(m.now - Date.now()); }
+      else {
+        setError({ code: m.code, at: Date.now() });
+        if (m.code === "no_room") ws.close();
+      }
+    });
+    const timer = setInterval(ping, 20_000);
+    const wake = () => {
+      if (document.visibilityState !== "visible") return;
+      if (ws.readyState === WebSocket.OPEN) ping(); else ws.reconnect();
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    return () => {
+      clearInterval(timer); clearTimeout(probe);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      ws.close();
+    };
+  }, [code]);
+
+  const send = useCallback((m: ClientMessage) => {
+    // Never queue moves: a bid sent late would be the wrong bid.
+    if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(m));
+  }, []);
+  return { room, skew, connected, error, send };
+}
+
+export async function createRoom(): Promise<string> {
+  const r = await fetch("/api/rooms", { method: "POST" });
+  if (!r.ok) throw new Error("create failed");
+  return ((await r.json()) as { code: string }).code;
+}
+
+/** Keep the screen on while the game is visible, where the phone allows it. */
+export function useWakeLock() {
+  useEffect(() => {
+    let lock: WakeLockSentinel | null = null;
+    let done = false;
+    const ask = async () => {
+      if (document.visibilityState !== "visible") return;
+      try { lock = await navigator.wakeLock?.request("screen"); if (done) void lock?.release(); } catch { /* battery saver */ }
+    };
+    void ask();
+    document.addEventListener("visibilitychange", ask);
+    return () => { done = true; document.removeEventListener("visibilitychange", ask); void lock?.release().catch(() => {}); };
+  }, []);
+}
