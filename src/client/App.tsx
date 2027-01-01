@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import qrcode from "qrcode-generator";
 import { MAX_PLAYERS, MIN_PLAYERS } from "../game/config";
 import { CODE_CHARS, CODE_RE, NAME_MAX } from "../game/protocol";
-import { Animal, TagShape } from "./art";
+import { Animal, Barn, Hills, TagShape } from "./art";
 import { Game } from "./Game";
 import { createRoom, store, useRoom, type RoomLink } from "./net";
 import { errors } from "./strings";
@@ -12,6 +12,12 @@ const codeFromUrl = () => {
   const c = decodeURIComponent(location.pathname.slice(1)).toUpperCase();
   return CODE_RE.test(c) ? c : null;
 };
+
+/** The room this phone was playing in, for a few hours. */
+function recentRoom(): string | null {
+  const [code, at] = (store.get("bb-room") ?? "").split(" ");
+  return code && CODE_RE.test(code) && Date.now() - Number(at) < 6 * 3600_000 ? code : null;
+}
 
 export function App() {
   const [code, setCode] = useState(codeFromUrl);
@@ -29,15 +35,17 @@ function Home({ open }: { open: (c: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [rules, setRules] = useState(false);
+  const [last] = useState(recentRoom);
   const start = async () => {
     setBusy(true); setProblem("");
     try { open(await createRoom()); } catch { setProblem("Couldn't create a game. Check your connection and try again."); setBusy(false); }
   };
   return (
     <main className="home">
-      <div className="parade" aria-hidden><Animal id="goat" size={92} /><Animal id="cow" size={148} /><Animal id="pig" size={98} /></div>
+      <div className="scene front" aria-hidden><Barn className="barn" /><Hills /><div className="parade"><Animal id="goat" size={78} /><Animal id="cow" size={124} /><Animal id="pig" size={82} /></div></div>
       <h1>Barn Bluff</h1>
       <p className="lede">Bid for animals, bluff your friends, and finish with the best barn. For 3 to 5 players.</p>
+      {last && <button className="back" onClick={() => open(last)}>Go back to game {last}</button>}
       <button className="go" onClick={start} disabled={busy}>{busy ? "Creating your game" : "Start a new game"}</button>
       <form className="join" onSubmit={(e) => { e.preventDefault(); if (CODE_RE.test(code)) open(code); else setProblem("Codes are 4 letters. Check it with whoever invited you."); }}>
         <label htmlFor="code">Have a code?</label>
@@ -65,11 +73,16 @@ function Room({ code, exit }: { code: string; exit: () => void }) {
     return () => clearTimeout(t);
   }, [error]);
 
+  const playing = room?.game ? room.game.phase.t !== "over" : false;
+  useEffect(() => { if (playing) store.set("bb-room", `${code} ${Date.now()}`); }, [playing, code]);
+  const finished = (room && !playing && room.me !== null) || error?.code === "no_room";
+  useEffect(() => { if (finished && recentRoom() === code) store.set("bb-room", ""); }, [finished, code]);
+
   let body;
   if (error?.code === "no_room") {
     body = <main className="home"><h1>No game here</h1><p className="lede">{errors.no_room}</p><button className="go" onClick={exit}>Go to the start</button></main>;
   } else if (!room) {
-    body = <main className="home"><p className="lede">Opening game {code}</p></main>;
+    body = <Opening code={code} exit={exit} />;
   } else if (room.game) body = <Game link={link} />;
   else if (room.me === null) body = room.started ? <Claim link={link} exit={exit} /> : <Enter link={link} />;
   else body = <Lobby link={link} exit={exit} />;
@@ -80,6 +93,18 @@ function Room({ code, exit }: { code: string; exit: () => void }) {
       {room && !connected && <div className="offline" role="status">Reconnecting</div>}
       {toast && <div className="toast" role="alert">{toast}</div>}
     </>
+  );
+}
+
+function Opening({ code, exit }: { code: string; exit: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 9000); return () => clearTimeout(t); }, []);
+  return (
+    <main className="home">
+      <h1>Opening {code}</h1>
+      <p className="lede" role="status">{slow ? "This is taking longer than usual. Check your internet connection. We'll keep trying." : "Finding your seat."}</p>
+      {slow && <button className="plain" onClick={exit}>Go to the start</button>}
+    </main>
   );
 }
 

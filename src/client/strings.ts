@@ -42,6 +42,7 @@ export function eventLine(e: EventView, me: number, name: (i: number) => string)
   const q = e.q !== undefined ? (e.q === me ? "you" : name(e.q)) : "";
   const a = e.animal ? animalName[e.animal] : "";
   const total = (c?: number[]) => (c ?? []).reduce((x, y) => x + y, 0);
+  const swap = e.mine ? ` You gave ${total(e.mine.gave)} and were handed ${total(e.mine.got)}.` : "";
   switch (e.k) {
     case "start": return e.p === me ? "You go first." : `${P} goes first.`;
     case "donkey": return `Donkey number ${e.n}: everyone gets ${e.amount}.`;
@@ -51,10 +52,10 @@ export function eventLine(e: EventView, me: number, name: (i: number) => string)
     case "free": return `Nobody bid, so ${e.p === me ? "you" : P} got the ${a} for free.`;
     case "bust": return `${P} bid ${e.amount} but only had ${total(e.cards)}.`;
     case "offer": return `${P} offered ${q} ${cardsN(e.n ?? 0)} for a ${a}.`;
-    case "accept": return `${cap(q)} accepted. ${P} got ${count(e.n!, e.animal!)}.`;
-    case "win": return `${P} won ${count(e.n!, e.animal!)} from ${q}.`;
-    case "tie": return `${P} and ${q} offered the same. ${e.p === me ? "You offer" : `${P} offers`} again.`;
-    case "tieWin": return `Tied twice, so ${e.p === me ? "you win" : `${P} wins`} ${count(e.n!, e.animal!)}.`;
+    case "accept": return `${cap(q)} accepted. ${P} got ${count(e.n!, e.animal!)}.${swap}`;
+    case "win": return `${P} won ${count(e.n!, e.animal!)} from ${q}.${swap}`;
+    case "tie": return `${P} and ${q} offered the same. ${e.p === me ? "You offer" : `${P} offers`} again.${swap}`;
+    case "tieWin": return `Tied twice, so ${e.p === me ? "you win" : `${P} wins`} ${count(e.n!, e.animal!)}.${swap}`;
     case "set": return `${P} completed the ${plural[e.animal!]}!`;
     case "forced": return `${P} made a move for ${q}.`;
     case "rejoin": return `${P} rejoined on another device.`;

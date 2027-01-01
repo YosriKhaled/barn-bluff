@@ -42,18 +42,25 @@ export function Notes({ cards, onTap, hint, empty }: { cards: number[]; onTap?: 
   );
 }
 
-/** My money, covered until pressed: people play this sitting next to each other. */
+/** My money, covered by default: people play this sitting next to each other. Hold to look, or tap for a few seconds. */
 export function Purse({ money }: { money: number[] }) {
   const [held, setHeld] = useState(false);
-  const show = () => setHeld(true), hide = () => setHeld(false);
-  useEffect(() => { window.addEventListener("blur", hide); return () => window.removeEventListener("blur", hide); }, []);
+  const at = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const show = () => { clearTimeout(timer.current); at.current = Date.now(); setHeld(true); };
+  const cover = () => { clearTimeout(timer.current); setHeld(false); };
+  const hide = () => {
+    clearTimeout(timer.current);
+    if (Date.now() - at.current < 300) timer.current = setTimeout(() => setHeld(false), 3000); else setHeld(false);
+  };
+  useEffect(() => { window.addEventListener("blur", cover); return () => { window.removeEventListener("blur", cover); clearTimeout(timer.current); }; }, []);
   return (
-    <button className="purse" onPointerDown={show} onPointerUp={hide} onPointerCancel={hide} onPointerLeave={hide}
-      onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); show(); } }} onKeyUp={hide} onBlur={hide}
+    <button className="purse" onPointerDown={show} onPointerUp={hide} onPointerCancel={cover}
+      onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) show(); } }} onKeyUp={hide} onBlur={cover}
       onContextMenu={(e) => e.preventDefault()}>
       {held
         ? <><span className="purse-total">You have <b>{sum(money)}</b></span><Notes cards={money} empty="No money left" /></>
-        : <><span className="purse-total">Hold to see your money</span>
+        : <><span className="purse-total">Tap or hold to see your money</span>
           <span className="covers" aria-hidden>{money.slice(0, 12).map((_, i) => <span key={i} />)}</span>
           <span className="purse-count">{cardsN(money.length)}</span></>}
     </button>

@@ -4,7 +4,7 @@ import { FORCE_AFTER_MS, MAX_PLAYERS, MIN_PLAYERS } from "../game/config";
 import {
   RuleError, addEvent, apply, defaultMove, newGame, tick, viewFor, waitingFor, type GameState, type Rnd,
 } from "../game/engine";
-import { CODE_CHARS, CODE_RE, NAME_MAX, type ClientMessage, type ErrorCode, type RoomView } from "../game/protocol";
+import { CODE_CHARS, CODE_RE, NAME_MAX, type ClientMessage, type ErrorCode, type RoomView, type ServerMessage } from "../game/protocol";
 
 interface Env { Room: DurableObjectNamespace<Room>; ASSETS: Fetcher }
 interface Seat { name: string; bot: boolean; token: string | null }
@@ -12,16 +12,29 @@ interface Stored { code: string; seats: Seat[]; game: GameState | null; botAt: n
 
 const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STALE_MS = 75_000;
+const POLL_STALE_MS = 10_000;
 const BOT_NAMES = ["Clover", "Barley", "Pickle", "Turnip"];
 
 /** Cryptographic randomness, so nobody can predict the deck. */
 const rnd: Rnd = () => crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32;
+
+const validToken = (t: unknown): t is string => typeof t === "string" && /^[\w-]{20,64}$/.test(t);
+
+function parse(raw: string): ClientMessage | null {
+  if (raw.length > 2000) return null;
+  try {
+    const m = JSON.parse(raw);
+    return m && typeof m === "object" ? m : null;
+  } catch { return null; }
+}
 
 class Refusal extends Error { constructor(public code: ErrorCode) { super(code); } }
 
 export class Room extends Server<Env> {
   static options = { hibernate: true };
   private room: Stored | null = null;
+  /** Players on the backup connection, and when each last asked. */
+  private pollers = new Map<string, number>();
 
   async onStart() {
     // Answered by the platform without waking the room.
@@ -43,21 +56,47 @@ export class Room extends Server<Env> {
 
   async onMessage(conn: Connection, raw: WSMessage) {
     if (raw === "ping") return;
-    if (typeof raw !== "string" || raw.length > 2000) return this.refuse(conn, "bad");
-    let msg: ClientMessage;
-    try { msg = JSON.parse(raw); } catch { return this.refuse(conn, "bad"); }
-    if (!msg || typeof msg !== "object") return this.refuse(conn, "bad");
+    const msg = typeof raw === "string" ? parse(raw) : null;
+    if (!msg) return this.refuse(conn, "bad");
     if (!this.room) return this.refuse(conn, "no_room");
+    if (msg.t === "hello") {
+      if (!validToken(msg.token)) return this.refuse(conn, "bad");
+      conn.setState({ token: msg.token });
+    }
+    const code = await this.run(this.tokenOf(conn), msg);
+    if (code) this.refuse(conn, code);
+    this.broadcastRoom();
+  }
+
+  /** Backup for networks that block WebSockets: the phone asks for the latest view every second or so. */
+  async sync(token: string, msg: ClientMessage | null): Promise<ServerMessage[]> {
+    if (!this.room) return [{ t: "err", code: "no_room" }];
+    if (!validToken(token)) return [{ t: "err", code: "bad" }];
+    const arrived = !this.onlineTokens().has(token);
+    this.pollers.set(token, Date.now());
+    const out: ServerMessage[] = [];
+    if (msg || arrived) {
+      const code = await this.run(token, msg ?? { t: "hello", token });
+      if (code) out.push({ t: "err", code });
+      this.broadcastRoom();
+    }
+    if (this.room) out.push(this.viewOf(token));
+    return out;
+  }
+
+  /** Apply one message and save. Returns an error code if it was refused. */
+  private async run(token: string | null, msg: ClientMessage): Promise<ErrorCode | null> {
     try {
       this.advance(Date.now());
-      this.handle(conn, msg);
-      this.room.touched = Date.now();
+      this.handle(token, msg);
+      this.room!.touched = Date.now();
       await this.save();
+      return null;
     } catch (e) {
-      if (e instanceof Refusal || e instanceof RuleError) this.refuse(conn, e.code);
-      else { console.error(e); this.refuse(conn, "bad"); }
+      if (e instanceof Refusal || e instanceof RuleError) return e.code;
+      console.error(e);
+      return "bad";
     }
-    this.broadcastRoom();
   }
 
   async onClose(conn: Connection) {
@@ -84,15 +123,10 @@ export class Room extends Server<Env> {
 
   /* ---------- Messages ---------- */
 
-  private handle(conn: Connection, msg: ClientMessage) {
+  private handle(token: string | null, msg: ClientMessage) {
     const room = this.room!;
-    if (msg.t === "hello") {
-      if (typeof msg.token !== "string" || !/^[\w-]{20,64}$/.test(msg.token)) throw new Refusal("bad");
-      conn.setState({ token: msg.token });
-      return;
-    }
-    const token = this.tokenOf(conn);
     if (!token) throw new Refusal("bad");
+    if (msg.t === "hello") return;
     const me = room.seats.findIndex((s) => s.token === token);
 
     if (msg.t === "join") {
@@ -175,7 +209,7 @@ export class Room extends Server<Env> {
 
   private setGame(g: GameState) {
     this.room!.game = g;
-    this.room!.botAt = this.readyBots().length ? Date.now() + 900 + Math.floor(rnd() * 1300) : null;
+    this.room!.botAt = this.readyBots().length ? Date.now() + (g.phase.t === "turn" ? 2600 : 900) + Math.floor(rnd() * 1300) : null;
   }
 
   private readyBots() {
@@ -212,6 +246,9 @@ export class Room extends Server<Env> {
       const ping = this.ctx.getWebSocketAutoResponseTimestamp(c)?.getTime();
       if (ping === undefined || Date.now() - ping < STALE_MS) out.add(t);
     }
+    for (const [t, at] of this.pollers) {
+      if (Date.now() - at < POLL_STALE_MS) out.add(t); else this.pollers.delete(t);
+    }
     return out;
   }
 
@@ -240,23 +277,24 @@ export class Room extends Server<Env> {
     conn.send(JSON.stringify({ t: "err", code }));
   }
 
-  /** Each person gets their own filtered copy. Hands and offers never leave the server otherwise. */
+  /** One person's filtered copy. Other hands and offers never leave the server. */
+  private viewOf(token: string, online = this.onlineTokens()): RoomView {
+    const room = this.room!;
+    const i = room.seats.findIndex((s) => s.token === token);
+    return {
+      t: "room", code: room.code, now: Date.now(), me: i >= 0 ? i : null, host: this.host(online),
+      seats: room.seats.map((s) => ({ name: s.name, bot: s.bot, online: s.bot || online.has(s.token!) })),
+      started: room.game !== null,
+      game: room.game && i >= 0 ? viewFor(room.game, i) : null,
+    };
+  }
+
   private broadcastRoom(except?: string) {
-    const room = this.room;
-    if (!room) return;
+    if (!this.room) return;
     const online = this.onlineTokens(except);
-    const host = this.host(online);
-    const seats = room.seats.map((s) => ({ name: s.name, bot: s.bot, online: s.bot || online.has(s.token!) }));
     for (const conn of this.getConnections()) {
       const token = this.tokenOf(conn);
-      if (!token || conn.id === except) continue;
-      const i = room.seats.findIndex((s) => s.token === token);
-      const view: RoomView = {
-        t: "room", code: room.code, now: Date.now(), me: i >= 0 ? i : null, host, seats,
-        started: room.game !== null,
-        game: room.game && i >= 0 ? viewFor(room.game, i) : null,
-      };
-      conn.send(JSON.stringify(view));
+      if (token && conn.id !== except) conn.send(JSON.stringify(this.viewOf(token, online)));
     }
   }
 }
@@ -271,6 +309,13 @@ export default {
         if (await stub.create(code)) return Response.json({ code });
       }
       return Response.json({ error: "busy" }, { status: 503 });
+    }
+    const poll = /^\/api\/rooms\/([A-Z]{4})$/.exec(url.pathname);
+    if (poll && request.method === "POST") {
+      const body = parse(await request.text()) as { token?: string; msg?: ClientMessage } | null;
+      if (!body || !CODE_RE.test(poll[1]!)) return Response.json([{ t: "err", code: "no_room" }]);
+      const stub = await getServerByName(env.Room, poll[1]!);
+      return Response.json(await stub.sync(body.token ?? "", body.msg ?? null), { headers: { "cache-control": "no-store" } });
     }
     const badCode = (_: unknown, lobby: { name: string }) =>
       CODE_RE.test(lobby.name) ? undefined : new Response("Bad room code", { status: 400 });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ANIMALS, FORCE_AFTER_MS, OPENING_MS, RAISE_MS, RERUN_MS, SET_SIZE, VALUE, type AnimalId } from "../game/config";
-import { bestPayment, scores, sum, tradeOptions, waitingFor, type EventView, type GameView, type TradeOption } from "../game/engine";
-import { Animal, GROUND, TagShape } from "./art";
+import { type Action, bestPayment, scores, sum, tradeOptions, waitingFor, type EventView, type GameView, type TradeOption } from "../game/engine";
+import { Animal, Barn, GROUND, Hills, TagShape } from "./art";
 import { useWakeLock, type RoomLink } from "./net";
 import { animalName, cap, cardsN, count, eventLine } from "./strings";
 import { MoneyPicker, Notes, Purse, RulesSheet, Sheet } from "./ui";
@@ -13,22 +13,32 @@ export function Game({ link }: { link: RoomLink }) {
   const room = link.room!, g = room.game!, ph = g.phase, me = g.me;
   const name = (i: number) => g.players[i]!.name;
   const [sheet, setSheet] = useState<null | "rules" | "log" | "trade">(null);
+  const [look, setLook] = useState<number | null>(null);
   const [counter, setCounter] = useState(false);
   const waiting = waitingFor(g);
   const mine = waiting === me;
-  const act = (a: Parameters<typeof link.send>[0] extends infer M ? (M extends { t: "act"; a: infer A } ? A : never) : never) => link.send({ t: "act", a });
+  // One move per step, so a double tap isn't reported as a late move. Bids can repeat.
+  const step = `${ph.t}${g.since}`;
+  const sent = useRef({ step: "", at: 0 });
+  const act = (a: Action) => {
+    if (a.t !== "bid") {
+      if (sent.current.step === step && Date.now() - sent.current.at < 2000) return;
+      sent.current = { step, at: Date.now() };
+    }
+    link.send({ t: "act", a });
+  };
 
   // Close half-finished choices when the game moves on.
-  const step = `${ph.t}${g.since}`;
   useEffect(() => { setCounter(false); setSheet((s) => (s === "trade" ? null : s)); }, [step]);
   useEffect(() => { if (mine) navigator.vibrate?.(60); }, [mine, step]);
 
-  const result = useTradeResult(g.events);
+  // A trade result gives way as soon as there is an animal to bid on.
+  const result = useTradeResult(g.events, ph.t === "bidding" && g.turn !== me);
 
   if (ph.t === "over") return <Results link={link} />;
 
   return (
-    <main className="game">
+    <main className={(ph.t === "pay" || ph.t === "reoffer") && mine ? "game picking" : "game"}>
       <header>
         <span><b>{g.deck}</b> {g.deck === 1 ? "animal" : "animals"} left</span>
         <span className="row">
@@ -37,13 +47,11 @@ export function Game({ link }: { link: RoomLink }) {
         </span>
       </header>
 
-      <Board link={link} waiting={waiting} />
+      <Board link={link} waiting={waiting} onLook={setLook} />
       <h1 className={mine ? "status mine" : "status"} aria-live="polite">{statusLine(g, name)}</h1>
 
-      <section className="stage">
-        <Stage g={g} skew={link.skew} name={name} />
-        {ph.t !== "pay" || !mine ? <p className={bustNow(g) ? "last quiet" : "last"} onClick={() => setSheet("log")}>{g.events.slice(-2).map((e) => <span key={e.id}>{eventLine(e, me, name)}</span>)}</p> : null}
-      </section>
+      <Stage g={g} skew={link.skew} name={name} />
+      <News g={g} name={name} onOpen={() => setSheet("log")} />
 
       <footer>
         <Actions g={g} name={name} act={act} openTrade={() => setSheet("trade")} openCounter={() => setCounter(true)} />
@@ -51,6 +59,7 @@ export function Game({ link }: { link: RoomLink }) {
         {!((ph.t === "pay" || ph.t === "reoffer") && mine) && <Purse money={g.money} />}
       </footer>
 
+      {look !== null && <PlayerSheet g={g} seat={look} onClose={() => setLook(null)} />}
       {sheet === "rules" && <RulesSheet onClose={() => setSheet(null)} />}
       {sheet === "log" && <Sheet title="History" onClose={() => setSheet(null)}><ol className="log">{[...g.events].reverse().map((e) => <li key={e.id}>{eventLine(e, me, name)}</li>)}</ol></Sheet>}
       {sheet === "trade" && ph.t === "turn" && mine && <TradeSheet g={g} name={name} onClose={() => setSheet(null)} onOffer={(o, cards) => act({ t: "trade", to: o.to, animal: o.animal, cards })} />}
@@ -78,8 +87,10 @@ const bustNow = (g: GameView) => g.phase.t === "bidding" && g.phase.bid === 0 &&
 const TRADE_ENDS = new Set(["accept", "win", "tie", "tieWin"]);
 
 /** Newest trade result with private details that this player has not dismissed yet. */
-function useTradeResult(events: EventView[]) {
+function useTradeResult(events: EventView[], skip: boolean) {
   const [seen, setSeen] = useState(() => events.at(-1)?.id ?? 0);
+  const newest = events.at(-1)?.id ?? 0;
+  useEffect(() => { if (skip) setSeen(newest); }, [skip, newest]);
   const event = events.filter((e) => e.id > seen && e.mine && TRADE_ENDS.has(e.k)).at(-1);
   return { event, close: () => event && setSeen(event.id) };
 }
@@ -97,14 +108,14 @@ function statusLine(g: GameView, name: (i: number) => string): string {
       if (g.turn === me) return ph.bidder === null ? "You're selling. Wait for bids" : `${name(ph.bidder)} bids ${ph.bid}`;
       return ph.bidder === null ? `Bid for ${T}'s ${animalName[ph.animal]}` : ph.bidder === me ? "You have the highest bid" : `${name(ph.bidder)} bids ${ph.bid}`;
     case "decide": return g.turn === me ? "Sell it or keep it?" : `${T} is deciding`;
-    case "pay": return ph.payer === me ? `Pay ${name(ph.payee)} ${ph.amount}` : `${name(ph.payer)} is paying ${ph.payee === me ? "you" : name(ph.payee)}`;
+    case "pay": return ph.payer === me ? `Pay ${name(ph.payee)} ${ph.amount} for the ${animalName[ph.animal]}` : `${name(ph.payer)} is paying ${ph.payee === me ? "you" : name(ph.payee)}`;
     case "reoffer": return ph.from === me ? "Tied! Offer again" : `${name(ph.from)} is offering again`;
     case "reply": return ph.to === me ? `${name(ph.from)} wants your ${animalName[ph.animal]}` : ph.from === me ? `Waiting for ${name(ph.to)}` : `${name(ph.from)} challenges ${name(ph.to)}`;
     default: return "";
   }
 }
 
-function Board({ link, waiting }: { link: RoomLink; waiting: number | null }) {
+function Board({ link, waiting, onLook }: { link: RoomLink; waiting: number | null; onLook: (i: number) => void }) {
   const { seats, game } = link.room!;
   const g = game!;
   // Me last, so my row sits next to my controls; everyone else in turn order after me.
@@ -115,6 +126,7 @@ function Board({ link, waiting }: { link: RoomLink; waiting: number | null }) {
         const p = g.players[i]!;
         return (
           <li key={i} className={`${waiting === i ? "active" : ""}${seats[i]?.online ? "" : " away"}`}>
+            <button onClick={() => onLook(i)} aria-label={`Details for ${i === g.me ? "you" : p.name}`}>
             <span className="who"><span className={`dot p${i}`} /><b>{i === g.me ? "You" : p.name}</b><small>{seats[i]?.online ? cardsN(p.cards) : "offline"}</small></span>
             <span className="herd">
               {ANIMALS.filter((a) => p.herd[a.id]).map((a) => {
@@ -123,6 +135,7 @@ function Board({ link, waiting }: { link: RoomLink; waiting: number | null }) {
               })}
               {Object.keys(p.herd).length === 0 && <small>No animals yet</small>}
             </span>
+            </button>
           </li>
         );
       })}
@@ -130,33 +143,95 @@ function Board({ link, waiting }: { link: RoomLink; waiting: number | null }) {
   );
 }
 
+const OUTCOMES = new Set(["sold", "bought", "free", "accept", "win", "tieWin"]);
+
+/** What just happened, shown while the next player decides. */
+function outcome(g: GameView) {
+  const i = g.events.findLastIndex((e) => OUTCOMES.has(e.k));
+  if (i < 0) return null;
+  return { event: g.events[i]!, set: g.events.slice(i + 1).some((e) => e.k === "set") };
+}
+
 function Stage({ g, skew, name }: { g: GameView; skew: number; name: (i: number) => string }) {
   const ph = g.phase;
-  if (ph.t === "turn") return <div className="deck" aria-hidden><span /><span /><span /></div>;
   if (ph.t === "over") return null;
-  const bid = ph.t === "bidding" || ph.t === "decide" ? ph.bid : ph.t === "pay" ? ph.amount : null;
-  // The bust or donkey that led to this auction.
-  const lead = ph.t === "bidding" && ph.bid === 0 ? [...g.events].reverse().find((e) => e.k === "bust" || e.k === "donkey" || e.k === "sold" || e.k === "bought" || e.k === "free") : undefined;
-  return (
-    <>
-      <div className="lot">
-        <div className="beast-card" style={{ background: GROUND[ph.animal] }}>
-          <Animal id={ph.animal} size={104} label={animalName[ph.animal]} />
-          <b>{"count" in ph && ph.count === 2 ? cap(count(2, ph.animal)) : cap(animalName[ph.animal])}</b>
-          <span>{VALUE[ph.animal]}</span>
+  if (ph.t === "turn") {
+    const o = outcome(g);
+    if (!o) return <section className="scene"><Barn className="barn" /><Hills /></section>;
+    const e = o.event, animal = e.animal!;
+    return (
+      <section className="scene" style={{ background: GROUND[animal] }}>
+        <Hills />
+        <div className="lot">
+          <figure><Animal id={animal} size={120} label={animalName[animal]} /></figure>
+          <div className={o.set ? "news set" : "news"} key={e.id}>
+            <p>{eventLine({ ...e, mine: undefined }, g.me, name)}</p>
+            {o.set && <b>Full set!</b>}
+          </div>
         </div>
+      </section>
+    );
+  }
+  const bid = ph.t === "bidding" || ph.t === "decide" ? ph.bid : ph.t === "pay" ? ph.amount : null;
+  const two = "count" in ph && ph.count === 2;
+  return (
+    <section className="scene" style={{ background: GROUND[ph.animal] }}>
+      <Hills />
+      <div className="lot">
+        <figure>
+          <Animal id={ph.animal} size={120} label={animalName[ph.animal]} />
+          <figcaption><b>{cap(two ? count(2, ph.animal) : animalName[ph.animal])}</b> {VALUE[ph.animal]}</figcaption>
+        </figure>
         {bid !== null && (
           <div className="tag bid" key={bid}>
             <TagShape />
-            <b>{bid === 0 ? "0" : bid}</b>
-            {ph.t === "bidding" && <Clock endsAt={ph.endsAt} skew={skew} total={ph.bid > 0 ? RAISE_MS : lead?.k === "bust" ? RERUN_MS : OPENING_MS} />}
+            <b>{bid}</b>
+            {ph.t === "bidding" && <Clock endsAt={ph.endsAt} skew={skew} total={ph.bid > 0 ? RAISE_MS : bustNow(g) ? RERUN_MS : OPENING_MS} />}
           </div>
         )}
         {ph.t === "reply" && <div className="facedown"><div className="covers big" aria-hidden>{Array.from({ length: Math.min(ph.cards, 8) }, (_, i) => <span key={i} />)}</div><p>{ph.from === g.me ? "You" : name(ph.from)} put down <b>{cardsN(ph.cards)}</b></p></div>}
       </div>
-      {lead?.k === "bust" && <div className="notice"><p>{lead.p === g.me ? "You" : name(lead.p!)} bid {lead.amount} but only had {sum(lead.cards!)}</p><Notes cards={lead.cards!} empty="No money at all" /></div>}
-      {lead?.k === "donkey" && ph.animal === "donkey" && <div className="notice"><p>Donkey number {lead.n}! Everyone gets {lead.amount}</p></div>}
-    </>
+    </section>
+  );
+}
+
+/** The strip under the scene: a big moment if there is one, otherwise the last two things that happened. */
+function News({ g, name, onOpen }: { g: GameView; name: (i: number) => string; onOpen: () => void }) {
+  const ph = g.phase;
+  if ((ph.t === "pay" && ph.payer === g.me) || (ph.t === "turn" && outcome(g))) return null;
+  const bust = g.events.at(-1);
+  if (bustNow(g) && bust) return (
+    <div className="notice"><p>{bust.p === g.me ? "You" : name(bust.p!)} bid {bust.amount} but only had {sum(bust.cards!)}. Bid again!</p><Notes cards={bust.cards!} empty="No money at all" /></div>
+  );
+  const donkey = g.events.at(-2);
+  if (ph.t === "bidding" && ph.bid === 0 && ph.animal === "donkey" && donkey?.k === "donkey") return (
+    <div className="notice"><p>Donkey number {donkey.n}! Everyone gets {donkey.amount}</p></div>
+  );
+  return (
+    <button className="last" onClick={onOpen} aria-label="Open the history">
+      {g.events.slice(-2).map((e) => <span key={e.id}>{eventLine(e, g.me, name)}</span>)}
+    </button>
+  );
+}
+
+function PlayerSheet({ g, seat, onClose }: { g: GameView; seat: number; onClose: () => void }) {
+  const p = g.players[seat]!;
+  const score = scores(g.players.map((x) => x.herd)).find((x) => x.player === seat)!;
+  const owned = ANIMALS.filter((a) => p.herd[a.id]);
+  return (
+    <Sheet title={seat === g.me ? "Your barn" : `${p.name}'s barn`} onClose={onClose}>
+      <p>{score.sets.length ? `Score so far: ${score.total} (${score.base} × ${score.sets.length}).` : "No complete sets yet."} Holding {cardsN(p.cards)} of money.</p>
+      <ul className="choices">
+        {[...owned].reverse().map((a) => (
+          <li key={a.id} className="owned">
+            <span className="chip" style={{ background: GROUND[a.id] }}><Animal id={a.id} size={44} /></span>
+            <span><b>{cap(count(p.herd[a.id]!, a.id))}</b><small>{p.herd[a.id] === SET_SIZE ? `Full set, worth ${a.value}` : `${SET_SIZE - p.herd[a.id]!} more for ${a.value}`}</small></span>
+            <span className="pips" aria-hidden>{Array.from({ length: SET_SIZE }, (_, i) => <i key={i} className={i < p.herd[a.id]! ? "on" : ""} />)}</span>
+          </li>
+        ))}
+        {owned.length === 0 && <li>No animals yet.</li>}
+      </ul>
+    </Sheet>
   );
 }
 
@@ -173,7 +248,7 @@ function Clock({ endsAt, skew, total }: { endsAt: number; skew: number; total: n
 }
 
 function Actions({ g, name, act, openTrade, openCounter }: {
-  g: GameView; name: (i: number) => string; act: (a: import("../game/engine").Action) => void; openTrade: () => void; openCounter: () => void;
+  g: GameView; name: (i: number) => string; act: (a: Action) => void; openTrade: () => void; openCounter: () => void;
 }) {
   const ph = g.phase, me = g.me;
   const options = useMemo(() => tradeOptions(g.players.map((p) => p.herd), me), [g.players, me]);
@@ -204,7 +279,7 @@ function Actions({ g, name, act, openTrade, openCounter }: {
   return null;
 }
 
-function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: import("../game/engine").Action) => void }) {
+function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: Action) => void }) {
   const cap = ph.caps[me];
   const leading = ph.bidder === me;
   // A new bid moves the numbers under your thumb, so pause the buttons for a moment.
@@ -225,7 +300,7 @@ function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: import(
           return <button key={up} className="bidbtn" disabled={leading || settling || (cap !== undefined && amount > cap)} onClick={() => act({ t: "bid", auction: ph.auction, amount })}><b>{amount}</b><span>+{up}</span></button>;
         })}
       </div>
-      {cap !== undefined && <p className="hint">You can bid up to {cap}, the money you showed.</p>}
+      {cap !== undefined && <p className="hint">{cap ? `You can bid up to ${cap}, the money you showed.` : "You showed you have no money, so you can't bid."}</p>}
     </div>
   );
 }
@@ -276,6 +351,7 @@ function Results({ link }: { link: RoomLink }) {
   const names = winners.map((w) => (w.player === g.me ? "You" : g.players[w.player]!.name));
   return (
     <main className="results">
+      <div className="scene front" aria-hidden><Barn className="barn" /><Hills /><div className="parade">{(table[0]!.sets.length ? table[0]!.sets.slice(-4) : (["cow"] as AnimalId[])).map((id) => <Animal key={id} id={id} size={80} />)}</div></div>
       <h1>{names.length > 1 ? `${names.join(" and ")} share the win` : names[0] === "You" ? "You win!" : `${names[0]} wins!`}</h1>
       <ol>
         {table.map((s) => (

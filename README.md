@@ -33,4 +33,6 @@ npm run typecheck
 
 The server holds the full game and sends each phone its own filtered copy. Other hands and face-down offers are never sent, so there is nothing to find in the browser. Each browser keeps a random secret that proves it owns its seat.
 
+If a network blocks live connections (WebSockets), the game switches to asking the server for updates every second.
+
 Rooms are deleted after about a day without play.

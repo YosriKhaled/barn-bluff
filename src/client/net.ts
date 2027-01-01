@@ -30,10 +30,41 @@ export function useRoom(code: string): RoomLink {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<RoomLink["error"]>(null);
   const socket = useRef<PartySocket | null>(null);
+  const backup = useRef<(m: ClientMessage) => void>(() => {});
 
   useEffect(() => {
     const ws = new PartySocket({ host: location.host, party: "room", room: code, minReconnectionDelay: 300, maxReconnectionDelay: 4000 });
     socket.current = ws;
+    let newest = 0;
+    const receive = (m: ServerMessage) => {
+      if (m.t === "room") {
+        if (m.now < newest) return; // an older reply that arrived late
+        newest = m.now; setRoom(m); setSkew(m.now - Date.now()); }
+      else {
+        setError({ code: m.code, at: Date.now() });
+        if (m.code === "no_room") { gone = true; ws.close(); }
+      }
+    };
+
+    // Backup for networks that block live connections: ask for updates instead.
+    let gone = false, closedAt = Date.now(), polling = false, busy = false, wasOpen = false;
+    const ask = async (msg: ClientMessage | null) => {
+      try {
+        const r = await fetch(`/api/rooms/${code}`, { method: "POST", body: JSON.stringify({ token, msg }) });
+        if (!r.ok) throw new Error(String(r.status));
+        const replies = (await r.json()) as ServerMessage[];
+        if (gone || ws.readyState === WebSocket.OPEN) return;
+        setConnected(true);
+        replies.forEach(receive);
+      } catch { setConnected(false); }
+    };
+    const poller = setInterval(async () => {
+      polling = !gone && ws.readyState !== WebSocket.OPEN && Date.now() - closedAt > 4000;
+      if (!polling || busy || document.visibilityState !== "visible") return;
+      busy = true; await ask(null); busy = false;
+    }, 1000);
+    backup.current = (m) => { if (polling) void ask(m); };
+
     let heard = Date.now();
     let probe: ReturnType<typeof setTimeout> | undefined;
     const ping = () => {
@@ -45,20 +76,19 @@ export function useRoom(code: string): RoomLink {
       probe = setTimeout(() => { if (heard < asked) ws.reconnect(); }, 4000);
     };
     ws.addEventListener("open", () => {
+      wasOpen = true; polling = false;
       setConnected(true);
       ws.send(JSON.stringify({ t: "hello", token: token! } satisfies ClientMessage));
       ping();
     });
-    ws.addEventListener("close", () => setConnected(false));
+    ws.addEventListener("close", () => {
+      if (!wasOpen) return; // a failed retry, not a new drop
+      wasOpen = false; closedAt = Date.now(); setConnected(false);
+    });
     ws.addEventListener("message", (e: MessageEvent) => {
       heard = Date.now();
       if (e.data === "pong") return;
-      const m = JSON.parse(e.data as string) as ServerMessage;
-      if (m.t === "room") { setRoom(m); setSkew(m.now - Date.now()); }
-      else {
-        setError({ code: m.code, at: Date.now() });
-        if (m.code === "no_room") ws.close();
-      }
+      receive(JSON.parse(e.data as string) as ServerMessage);
     });
     const timer = setInterval(ping, 20_000);
     const wake = () => {
@@ -68,7 +98,7 @@ export function useRoom(code: string): RoomLink {
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
     return () => {
-      clearInterval(timer); clearTimeout(probe);
+      gone = true; clearInterval(timer); clearInterval(poller); clearTimeout(probe);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
       ws.close();
@@ -78,6 +108,7 @@ export function useRoom(code: string): RoomLink {
   const send = useCallback((m: ClientMessage) => {
     // Never queue moves: a bid sent late would be the wrong bid.
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(m));
+    else backup.current(m);
   }, []);
   return { room, skew, connected, error, send };
 }

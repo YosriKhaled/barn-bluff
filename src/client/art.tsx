@@ -8,7 +8,7 @@ const eyes = (x1: number, x2: number, y: number, r = 2.6) => (
 /** Ground colour behind each animal. */
 export const GROUND: Record<AnimalId, string> = {
   rooster: "#f7a48b", goose: "#8fc7e8", cat: "#c9b6ec", dog: "#9ed8b4", sheep: "#7fb8d9",
-  goat: "#e9b872", donkey: "#ffd65c", pig: "#a9d6d0", cow: "#8ecb8a", horse: "#f2b5c4",
+  goat: "#e9b872", donkey: "#c5e27d", pig: "#a9d6d0", cow: "#8ecb8a", horse: "#f2b5c4",
 };
 
 const FACE: Record<AnimalId, React.ReactNode> = {
@@ -108,6 +108,29 @@ export function TagShape() {
   return (
     <svg className="tag-shape" viewBox="0 0 200 190" preserveAspectRatio="none" aria-hidden>
       <path fillRule="evenodd" d="M82 4h36c7 0 11 5 12 12l4 26c1 6 4 9 10 10l36 6c9 2 14 8 14 17v95c0 10-7 16-16 16H22c-9 0-16-6-16-16V75c0-9 5-15 14-17l36-6c6-1 9-4 10-10l4-26c1-7 5-12 12-12zM100 17a10 10 0 100 20 10 10 0 000-20z" fill="var(--tag)" />
+    </svg>
+  );
+}
+
+export function Barn({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 160 130" aria-hidden>
+      <path d="M14 130V62l20-34 46-22 46 22 20 34v68z" fill="#c8402c" />
+      <path d="M6 66l24-42L80 0l50 24 24 42-9 5-22-38L80 13 37 33 15 71z" fill="#14284b" />
+      <path d="M50 130V76h60v54z" fill="#fff" />
+      <path d="M55 130V81h23v49zM82 130V81h23v49z" fill="#a8301f" />
+      <path d="M55 81l23 49M78 81l-23 49M82 81l23 49M105 81l-23 49" stroke="#fff" strokeWidth="4" />
+      <path d="M68 34h24v24H68z" fill="#fff" /><path d="M72 38h16v16H72z" fill="#14284b" />
+    </svg>
+  );
+}
+
+/** Two rolling hills along the bottom of a scene. */
+export function Hills() {
+  return (
+    <svg className="hills" viewBox="0 0 400 100" preserveAspectRatio="none" aria-hidden>
+      <path d="M0 42C90 4 190 8 270 34s100 18 130 4v62H0z" fill="#8cc685" />
+      <path d="M0 66c110-30 210-22 400-2v36H0z" fill="#6db269" />
     </svg>
   );
 }
