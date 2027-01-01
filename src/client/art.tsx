@@ -207,7 +207,8 @@ export function Hay({ className = "" }: { className?: string }) {
 /** Yellow livestock ear tag: the shape that carries bids and room codes. */
 export function TagShape() {
   return (
-    <svg className="tag-shape" viewBox="0 0 200 190" preserveAspectRatio="none" aria-hidden>
+    <svg className="tag-shape" viewBox="0 0 200 190" overflow="visible" preserveAspectRatio="none" aria-hidden>
+      <path fillRule="evenodd" transform="translate(0 7)" fillOpacity=".22" d="M82 4h36c7 0 11 5 12 12l4 26c1 6 4 9 10 10l36 6c9 2 14 8 14 17v95c0 10-7 16-16 16H22c-9 0-16-6-16-16V75c0-9 5-15 14-17l36-6c6-1 9-4 10-10l4-26c1-7 5-12 12-12zM100 17a10 10 0 100 20 10 10 0 000-20z" />
       <path fillRule="evenodd" d="M82 4h36c7 0 11 5 12 12l4 26c1 6 4 9 10 10l36 6c9 2 14 8 14 17v95c0 10-7 16-16 16H22c-9 0-16-6-16-16V75c0-9 5-15 14-17l36-6c6-1 9-4 10-10l4-26c1-7 5-12 12-12zM100 17a10 10 0 100 20 10 10 0 000-20z" fill="var(--tag)" />
       <path d="M16 160V77c0-6 3-9 8-10l34-6c9-2 14-7 15-15l4-25c1-5 3-7 7-7h32c4 0 6 2 7 7l4 25c1 8 6 13 15 15l34 6c5 1 8 4 8 10v83" fill="none" stroke="#fff" strokeOpacity=".55" strokeWidth="4" strokeLinecap="round" />
     </svg>

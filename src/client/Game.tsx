@@ -24,7 +24,7 @@ export function Game({ link, exit }: { link: RoomLink; exit: () => void }) {
   const sent = useRef({ step: "", at: 0 });
   const act = (a: Action) => {
     if (a.t !== "bid") {
-      if (sent.current.step === step && Date.now() - sent.current.at < 2000) return;
+      if (sent.current.step === step && Date.now() - sent.current.at < 1200) return;
       sent.current = { step, at: Date.now() };
     }
     link.send({ t: "act", a });
@@ -60,7 +60,7 @@ export function Game({ link, exit }: { link: RoomLink; exit: () => void }) {
         {!picking && <MyBarn g={g} onLook={() => setLook(me)} />}
         {covered
           ? <div className="actions"><p className="hint">The computer is playing for you.</p><button className="go" onClick={() => link.send({ t: "back" })}>Take over again</button></div>
-          : <Actions g={g} name={name} act={act} openTrade={() => setSheet("trade")} openCounter={() => setCounter(true)} />}
+          : <Actions g={g} name={name} act={act} warn={() => link.warn("outbid")} openTrade={() => setSheet("trade")} openCounter={() => setCounter(true)} />}
         {waiting !== null && !mine && !room.seats[waiting]!.cover && !g.players[waiting]!.bot && <Nudge since={g.since} skew={link.skew} who={name(waiting)} onForce={() => link.send({ t: "force" })} />}
         {!picking && <Purse money={g.money} />}
       </footer>
@@ -183,7 +183,7 @@ const OUTCOMES = new Set(["sold", "bought", "free", "accept", "win", "tieWin"]);
 
 /** What just happened, shown while the next player decides. */
 function outcome(g: GameView) {
-  const i = g.events.findLastIndex((e) => OUTCOMES.has(e.k));
+  const i = g.events.map((e) => OUTCOMES.has(e.k)).lastIndexOf(true);
   if (i < 0) return null;
   return { event: g.events[i]!, set: g.events.slice(i + 1).some((e) => e.k === "set") };
 }
@@ -285,7 +285,7 @@ function PlayerSheet({ g, seat, onClose }: { g: GameView; seat: number; onClose:
 function Clock({ endsAt, skew, total, called }: { endsAt: number; skew: number; total: number; called: boolean }) {
   const left = () => Math.max(0, endsAt - (Date.now() + skew));
   const [ms, setMs] = useState(left);
-  useEffect(() => { setMs(left()); const t = setInterval(() => setMs(left()), 100); return () => clearInterval(t); }, [endsAt, skew]);
+  useEffect(() => { setMs(left()); const t = setInterval(() => setMs(left()), 200); return () => clearInterval(t); }, [endsAt, skew]);
   const s = Math.ceil(ms / 1000);
   useEffect(() => { if (s > 0 && s <= 3) play("tick"); }, [s]);
   const part = ms / total;
@@ -300,8 +300,8 @@ function Clock({ endsAt, skew, total, called }: { endsAt: number; skew: number; 
   );
 }
 
-function Actions({ g, name, act, openTrade, openCounter }: {
-  g: GameView; name: (i: number) => string; act: (a: Action) => void; openTrade: () => void; openCounter: () => void;
+function Actions({ g, name, act, warn, openTrade, openCounter }: {
+  g: GameView; name: (i: number) => string; act: (a: Action) => void; warn: () => void; openTrade: () => void; openCounter: () => void;
 }) {
   const ph = g.phase, me = g.me;
   const options = useMemo(() => tradeOptions(g.players.map((p) => p.herd), me), [g.players, me]);
@@ -311,7 +311,7 @@ function Actions({ g, name, act, openTrade, openCounter }: {
       <button className={g.deck > 0 ? "second" : "go"} disabled={options.length === 0} onClick={openTrade}>{options.length ? "Challenge for a trade" : "No trades possible yet"}</button>
     </div>
   );
-  if (ph.t === "bidding" && g.turn !== me) return <Bids ph={ph} me={me} act={act} />;
+  if (ph.t === "bidding" && g.turn !== me) return <Bids ph={ph} me={me} act={act} warn={warn} />;
   if (ph.t === "decide" && g.turn === me) {
     const poor = sum(g.money) < ph.bid;
     return (
@@ -332,10 +332,10 @@ function Actions({ g, name, act, openTrade, openCounter }: {
   return null;
 }
 
-function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: Action) => void }) {
+function Bids({ ph, me, act, warn }: { ph: Ph<"bidding">; me: number; act: (a: Action) => void; warn: () => void }) {
   const cap = ph.caps[me];
   const leading = ph.bidder === me;
-  // A new bid changes the prices under your thumb, so the buttons lock for a moment. A tap also only
+  // A new bid changes the prices under your thumb, so taps wait a moment and say why. A tap also only
   // counts if the price is still the one you saw when your finger went down; the server checks that too.
   const [settling, setSettling] = useState(false);
   const last = useRef(ph.bid);
@@ -344,20 +344,21 @@ function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: Action)
     if (last.current === ph.bid) return;
     last.current = ph.bid;
     setSettling(true);
-    const t = setTimeout(() => setSettling(false), 650);
+    const t = setTimeout(() => setSettling(false), 400);
     return () => clearTimeout(t);
   }, [ph.bid]);
   const bid = (amount: number) => {
     const price = seen.current ?? ph.bid;
     seen.current = null;
-    if (price === ph.bid) act({ t: "bid", auction: ph.auction, amount, on: ph.bid });
+    if (settling || price !== ph.bid) warn();
+    else act({ t: "bid", auction: ph.auction, amount, on: ph.bid });
   };
   return (
     <div className="actions">
       <div className="bids">
         {[10, 50, 100].map((up) => {
           const amount = ph.bid + up;
-          return <button key={up} className={`bidbtn b${up}`} disabled={leading || settling || (cap !== undefined && amount > cap)} onPointerDown={() => { seen.current = ph.bid; }} onClick={() => bid(amount)}><b>{amount}</b><span>+{up}</span></button>;
+          return <button key={up} className={`bidbtn b${up}${settling && !leading ? " wait" : ""}`} disabled={leading || (cap !== undefined && amount > cap)} onPointerDown={() => { seen.current = ph.bid; }} onClick={() => bid(amount)}><b>{amount}</b><span>+{up}</span></button>;
         })}
       </div>
       {cap !== undefined && <p className="hint">{cap ? `You can bid up to ${cap}.` : "You have no money to bid with."}</p>}

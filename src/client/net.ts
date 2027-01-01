@@ -22,6 +22,8 @@ export interface RoomLink {
   connected: boolean;
   error: { code: ErrorCode; at: number } | null;
   send: (m: ClientMessage) => void;
+  /** Show a message as if the server had refused something. */
+  warn: (code: ErrorCode) => void;
 }
 
 export function useRoom(code: string): RoomLink {
@@ -30,7 +32,7 @@ export function useRoom(code: string): RoomLink {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<RoomLink["error"]>(null);
   const socket = useRef<PartySocket | null>(null);
-  const backup = useRef<(m: ClientMessage) => void>(() => {});
+  const transmit = useRef<(m: ClientMessage) => void>(() => {});
 
   useEffect(() => {
     const ws = new PartySocket({ host: location.host, party: "room", room: code, minReconnectionDelay: 300, maxReconnectionDelay: 4000 });
@@ -49,14 +51,14 @@ export function useRoom(code: string): RoomLink {
 
     // Backup for networks that block live connections: ask for updates instead.
     let gone = false, closedAt = Date.now(), polling = false, busy = false, wasOpen = false;
-    const ask = async (msg: ClientMessage | null) => {
+    const ask = async (msg: ClientMessage | null, quiet = false) => {
       try {
         const r = await fetch(`/api/rooms/${code}`, { method: "POST", body: JSON.stringify({ token, msg }) });
         if (!r.ok) throw new Error(String(r.status));
         const replies = (await r.json()) as ServerMessage[];
-        if (gone || ws.readyState === WebSocket.OPEN) return;
+        if (gone) return;
         setConnected(true);
-        replies.forEach(receive);
+        replies.filter((m) => !quiet || m.t === "room").forEach(receive);
       } catch { setConnected(false); }
     };
     let asked = 0, bidding = false; // ask more often while the auction clock is running
@@ -65,7 +67,19 @@ export function useRoom(code: string): RoomLink {
       if (!polling || busy || document.visibilityState !== "visible" || Date.now() - asked < (bidding ? 550 : 1000)) return;
       busy = true; asked = Date.now(); await ask(null); busy = false;
     }, 150);
-    backup.current = (m) => { if (polling) void ask(m); };
+    const post = (m: ClientMessage, quiet?: boolean) => void ask(m, quiet);
+    transmit.current = (m) => {
+      if (ws.readyState !== WebSocket.OPEN) return post(m);
+      const at = Date.now();
+      ws.send(JSON.stringify(m));
+      // Every message gets a reply. Silence means the phone is holding a dead connection, so replace it
+      // and send the move another way. Moves are safe to repeat: the rules refuse the second copy.
+      setTimeout(() => {
+        if (gone || heard >= at) return;
+        ws.reconnect();
+        if (m.t === "act") post(m, true);
+      }, 1500);
+    };
 
     let heard = Date.now();
     let probe: ReturnType<typeof setTimeout> | undefined;
@@ -93,26 +107,29 @@ export function useRoom(code: string): RoomLink {
       receive(JSON.parse(e.data as string) as ServerMessage);
     });
     const timer = setInterval(ping, 20_000);
+    let hiddenAt = 0;
     const wake = () => {
-      if (document.visibilityState !== "visible") return;
-      if (ws.readyState === WebSocket.OPEN) ping(); else ws.reconnect();
+      if (document.visibilityState !== "visible") { hiddenAt = Date.now(); return; }
+      // iPhones cut connections soon after you switch apps, often without saying so.
+      const stale = hiddenAt > 0 && Date.now() - hiddenAt > 4000;
+      hiddenAt = 0;
+      if (ws.readyState === WebSocket.OPEN && !stale) ping(); else { ws.reconnect(); void ask(null); }
     };
     document.addEventListener("visibilitychange", wake);
+    window.addEventListener("pageshow", wake);
     window.addEventListener("online", wake);
     return () => {
       gone = true; clearInterval(timer); clearInterval(poller); clearTimeout(probe);
       document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("pageshow", wake);
       window.removeEventListener("online", wake);
       ws.close();
     };
   }, [code]);
 
-  const send = useCallback((m: ClientMessage) => {
-    // Never queue moves: a bid sent late would be the wrong bid.
-    if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(m));
-    else backup.current(m);
-  }, []);
-  return { room, skew, connected, error, send };
+  const send = useCallback((m: ClientMessage) => transmit.current(m), []);
+  const warn = useCallback((code: ErrorCode) => setError({ code, at: Date.now() }), []);
+  return { room, skew, connected, error, send, warn };
 }
 
 export async function createRoom(): Promise<string> {

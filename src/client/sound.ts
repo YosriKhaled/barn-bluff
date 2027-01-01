@@ -102,8 +102,8 @@ function wake() {
     if (ctx.state !== "running") void ctx.resume();
   } catch { /* no sound on this phone */ }
 }
-window.addEventListener("pointerdown", wake);
-window.addEventListener("keydown", wake);
+// iPhones accept a finished tap, not the first touch, and need it again after a call or a locked screen.
+for (const e of ["pointerdown", "touchend", "click", "keydown"]) window.addEventListener(e, wake, { capture: true, passive: true });
 
 export function play(name: Sound, delay = 0) {
   if (muted || !ctx || !master || ctx.state !== "running" || document.visibilityState !== "visible") return;

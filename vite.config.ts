@@ -3,6 +3,6 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
-  build: { target: ["es2022", "safari16", "chrome107"] },
+  build: { target: ["es2020", "safari15", "chrome100"] },
   test: { include: ["test/**/*.test.ts"] },
 });

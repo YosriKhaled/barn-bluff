@@ -59,7 +59,8 @@ export function Purse({ money }: { money: number[] }) {
   useEffect(() => { window.addEventListener("blur", cover); return () => { window.removeEventListener("blur", cover); clearTimeout(timer.current); }; }, []);
   const fan = Math.min(money.length, 13);
   return (
-    <button className={held ? "purse open" : "purse"} onPointerDown={show} onPointerUp={hide} onPointerCancel={cover}
+    <button className={held ? "purse open" : "purse"} onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not supported */ } show(); }}
+      onPointerUp={hide} onPointerCancel={cover} onLostPointerCapture={() => { if (Date.now() - at.current >= 300) cover(); }}
       onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) show(); } }} onKeyUp={hide} onBlur={cover}
       onContextMenu={(e) => e.preventDefault()}>
       {held

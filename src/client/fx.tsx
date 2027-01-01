@@ -25,7 +25,7 @@ function Rain({ amount }: { amount: number }) {
 /** Shows an effect for a few seconds when its event arrives. */
 export function Effects({ g }: { g: GameView }) {
   const [seen, setSeen] = useState(() => g.events.at(-1)?.id ?? 0);
-  const big = g.events.findLast((e) => e.id > seen && (e.k === "set" || e.k === "donkey"));
+  const big = g.events.filter((e) => e.id > seen && (e.k === "set" || e.k === "donkey")).at(-1);
   useEffect(() => {
     if (!big) return;
     const t = setTimeout(() => setSeen((s) => Math.max(s, big.id)), 3800);
