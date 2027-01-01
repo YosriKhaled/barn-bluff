@@ -27,12 +27,14 @@ npm run typecheck
 | `src/game/engine.ts` | The rules, with no networking. Also decides what each player may see. |
 | `src/game/bot.ts` | Computer players. They only get the same view a person gets. |
 | `src/server/index.ts` | One Cloudflare Durable Object per room: seats, clock, saving, reconnects. |
-| `src/client/` | The phone interface. All wording is in `strings.ts`, `ui.tsx` and `App.tsx`. |
+| `src/client/` | The phone interface. Artwork is in `art.tsx`, sounds in `sound.ts`, effects in `fx.tsx`. Wording is in `strings.ts` and the screens themselves. |
 
 ## How money stays hidden
 
 The server holds the full game and sends each phone its own filtered copy. Other hands and face-down offers are never sent, so there is nothing to find in the browser. Each browser keeps a random secret that proves it owns its seat.
 
 If a network blocks live connections (WebSockets), the game switches to asking the server for updates every second.
+
+If someone disconnects for 20 seconds on their move, or leaves, a computer player covers their seat until they come back.
 
 Rooms are deleted after about a day without play.

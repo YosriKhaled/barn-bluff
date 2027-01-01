@@ -1,5 +1,5 @@
 /** Every word the player sees. Translate this file to add a language. */
-import type { AnimalId } from "../game/config";
+import type { AnimalId, Speed } from "../game/config";
 import type { ErrorCode } from "../game/protocol";
 import type { EventView } from "../game/engine";
 
@@ -15,9 +15,11 @@ export const count = (n: number, a: AnimalId) => `${n} ${n === 1 ? animalName[a]
 export const cardsN = (n: number) => (n === 0 ? "no cards" : n === 1 ? "1 card" : `${n} cards`);
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+export const speedName: Record<Speed, string> = { quick: "Quick", normal: "Normal", relaxed: "Relaxed" };
+
 export const errors: Record<ErrorCode, string> = {
   not_now: "Too late, the game has moved on.",
-  outbid: "Someone else got there first. Check the new bid.",
+  outbid: "The price just changed. Bid again if you still want it.",
   bad_bid: "Bids go up in tens.",
   own_bid: "You already have the highest bid.",
   capped: "You can't bid more than the money you showed.",
@@ -57,7 +59,8 @@ export function eventLine(e: EventView, me: number, name: (i: number) => string)
     case "tie": return `${P} and ${q} offered the same. ${e.p === me ? "You offer" : `${P} offers`} again.${swap}`;
     case "tieWin": return `Tied twice, so ${e.p === me ? "you win" : `${P} wins`} ${count(e.n!, e.animal!)}.${swap}`;
     case "set": return `${P} completed the ${plural[e.animal!]}!`;
-    case "forced": return `${P} made a move for ${q}.`;
+    case "cover": return e.p === me ? "The computer is playing for you." : `The computer is playing for ${P}.`;
+    case "back": return e.p === me ? "You're back in charge." : `${P} is back.`;
     case "rejoin": return `${P} rejoined on another device.`;
     case "over": return "All the sets are complete.";
   }

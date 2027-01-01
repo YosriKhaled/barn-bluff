@@ -28,10 +28,16 @@ export const DONKEY_PAYOUTS = [50, 100, 200, 500];
 export const BID_STEP = 10;
 export const MAX_BID = 4700;
 
-/** Auction clock, in milliseconds. */
-export const OPENING_MS = 12_000;
-export const RAISE_MS = 5_000;
-export const RERUN_MS = 15_000;
+/** Auction clock in milliseconds: before the first bid, after each bid, and after a called bluff. */
+export interface Clock { opening: number; raise: number; rerun: number }
+export type Speed = "quick" | "normal" | "relaxed";
+export const CLOCKS: Record<Speed, Clock> = {
+  quick: { opening: 10_000, raise: 4_000, rerun: 12_000 },
+  normal: { opening: 14_000, raise: 7_000, rerun: 16_000 },
+  relaxed: { opening: 22_000, raise: 12_000, rerun: 24_000 },
+};
 
-/** After this long, someone else may make a stuck player's move for them. */
+/** A computer player covers for someone who is disconnected this long when it is their move. */
+export const COVER_AFTER_MS = 20_000;
+/** After this long, others may ask the computer to cover for a player who is connected but not moving. */
 export const FORCE_AFTER_MS = 90_000;

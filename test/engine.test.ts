@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ANIMALS, RAISE_MS, type AnimalId } from "../src/game/config";
-import { apply, bestPayment, newGame, scores, sum, tick, viewFor, waitingFor, defaultMove, type GameState, type Phase } from "../src/game/engine";
+import { ANIMALS, CLOCKS, type AnimalId } from "../src/game/config";
+import { apply, bestPayment, newGame, scores, sum, tick, viewFor, waitingFor, type GameState, type Phase } from "../src/game/engine";
 import { botAction } from "../src/game/bot";
 
 function rng(seed: number) {
@@ -11,6 +11,7 @@ function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+const RAISE_MS = CLOCKS.normal.raise;
 const game = (n = 3, seed = 1): GameState => {
   const s = newGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, bot: false })), rng(seed), 0);
   s.turn = 0;
@@ -62,6 +63,19 @@ describe("auction", () => {
     expect(code(() => bid(s, 1, 60, 200))).toBe("own_bid");
     expect(code(() => bid(s, 2, 55, 200))).toBe("bad_bid");
     expect(code(() => bid(s, 2, 60, 100 + RAISE_MS))).toBe("not_now");
+  });
+  it("refuses a bid made on a price that has since moved", () => {
+    const s = bid(apply(withDeck(["cow"]), 0, { t: "auction" }, 0), 1, 10, 100);
+    const id = auctionId(s);
+    expect(code(() => apply(s, 2, { t: "bid", auction: id, amount: 100, on: 0 }, 200))).toBe("outbid");
+    expect(code(() => apply(s, 2, { t: "bid", auction: id, amount: 110, on: 10 }, 200))).toBe("ok");
+  });
+  it("uses the speed the host chose", () => {
+    const base = { ...newGame([0, 1, 2].map((i) => ({ name: `P${i}`, bot: false })), rng(1), 0, CLOCKS.relaxed), turn: 0 };
+    let s = apply(base, 0, { t: "auction" }, 0);
+    expect(s.phase).toMatchObject({ endsAt: CLOCKS.relaxed.opening, span: CLOCKS.relaxed.opening });
+    s = bid(s, 1, 10, 1000);
+    expect(s.phase).toMatchObject({ endsAt: 1000 + CLOCKS.relaxed.raise, span: CLOCKS.relaxed.raise });
   });
   it("gives the animal away free when nobody bids", () => {
     const s = tick(apply(withDeck(["cow", "pig"]), 0, { t: "auction" }, 0), 20000);
@@ -180,7 +194,7 @@ describe("whole games", () => {
           if (s.phase.t !== "bidding") throw new Error(`stuck in ${s.phase.t}`);
           now = s.phase.endsAt; s = tick(s, now);
         } else {
-          const m = g % 7 === 0 && waitingFor(s) !== null ? { i: defaultMove(s)!.seat, a: defaultMove(s)!.action } : moves[Math.floor(rnd() * moves.length)]!;
+          const m = moves[Math.floor(rnd() * moves.length)]!;
           now += 500; s = apply(s, m.i, m.a, now);
         }
         const offer = s.phase.t === "reply" ? s.phase.offer : [];

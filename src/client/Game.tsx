@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ANIMALS, FORCE_AFTER_MS, OPENING_MS, RAISE_MS, RERUN_MS, SET_SIZE, VALUE, type AnimalId } from "../game/config";
+import { ANIMALS, CLOCKS, FORCE_AFTER_MS, SET_SIZE, VALUE, type AnimalId } from "../game/config";
 import { type Action, bestPayment, scores, sum, tradeOptions, waitingFor, type EventView, type GameView, type TradeOption } from "../game/engine";
-import { Animal, Barn, GROUND, Hills, TagShape } from "./art";
+import { Animal, Bunting, GROUND, Hay, Icon, Paddle, Pet, Rosette, TagShape } from "./art";
+import { Confetti, Effects } from "./fx";
 import { useWakeLock, type RoomLink } from "./net";
+import { play, useGameSounds, useMuted } from "./sound";
 import { animalName, cap, cardsN, count, eventLine } from "./strings";
 import { MoneyPicker, Notes, Purse, RulesSheet, Sheet } from "./ui";
 
 type Ph<T extends GameView["phase"]["t"]> = Extract<GameView["phase"], { t: T }>;
 
-export function Game({ link }: { link: RoomLink }) {
+export function Game({ link, exit }: { link: RoomLink; exit: () => void }) {
   useWakeLock();
   const room = link.room!, g = room.game!, ph = g.phase, me = g.me;
   const name = (i: number) => g.players[i]!.name;
-  const [sheet, setSheet] = useState<null | "rules" | "log" | "trade">(null);
+  const [sheet, setSheet] = useState<null | "rules" | "log" | "trade" | "leave">(null);
   const [look, setLook] = useState<number | null>(null);
   const [counter, setCounter] = useState(false);
   const waiting = waitingFor(g);
@@ -30,35 +32,47 @@ export function Game({ link }: { link: RoomLink }) {
 
   // Close half-finished choices when the game moves on.
   useEffect(() => { setCounter(false); setSheet((s) => (s === "trade" ? null : s)); }, [step]);
-  useEffect(() => { if (mine) navigator.vibrate?.(60); }, [mine, step]);
+  useGameSounds(g);
+  const [muted, toggleSound] = useMuted();
+  const covered = room.seats[me]!.cover;
 
   // A trade result gives way as soon as there is an animal to bid on.
   const result = useTradeResult(g.events, ph.t === "bidding" && g.turn !== me);
 
   if (ph.t === "over") return <Results link={link} />;
 
+  const picking = (ph.t === "pay" || ph.t === "reoffer") && mine && !covered;
   return (
-    <main className={(ph.t === "pay" || ph.t === "reoffer") && mine ? "game picking" : "game"}>
+    <main className={picking ? "game picking" : "game"}>
       <header>
-        <span><b>{g.deck}</b> {g.deck === 1 ? "animal" : "animals"} left</span>
-        <span className="row">
-          <button className="plain" onClick={() => setSheet("log")}>History</button>
-          <button className="plain" onClick={() => setSheet("rules")}>Rules</button>
-        </span>
+        <span className="left"><i aria-hidden /><b>{g.deck}</b> {g.deck === 1 ? "animal" : "animals"} left</span>
+        <button className="tool" onClick={toggleSound} aria-label={muted ? "Turn sound on" : "Turn sound off"}><Icon name={muted ? "mute" : "sound"} /></button>
+        <button className="tool" onClick={() => setSheet("log")} aria-label="History"><Icon name="log" /></button>
+        <button className="tool" onClick={() => setSheet("rules")} aria-label="Rules"><Icon name="help" /></button>
+        <button className="tool" onClick={() => setSheet("leave")} aria-label="Leave"><Icon name="leave" /></button>
       </header>
 
-      <Board link={link} waiting={waiting} onLook={setLook} />
-      <h1 className={mine ? "status mine" : "status"} aria-live="polite">{statusLine(g, name)}</h1>
-
-      <Stage g={g} skew={link.skew} name={name} />
-      <News g={g} name={name} onOpen={() => setSheet("log")} />
+      <Rivals link={link} waiting={waiting} onLook={setLook} />
+      <Stage g={g} skew={link.skew} name={name} mine={mine && !covered} />
+      <News g={g} name={name} waitingOn={waiting !== null && !mine && !room.seats[waiting]!.online && !room.seats[waiting]!.cover ? name(waiting) : null} onOpen={() => setSheet("log")} />
 
       <footer>
-        <Actions g={g} name={name} act={act} openTrade={() => setSheet("trade")} openCounter={() => setCounter(true)} />
-        {waiting !== null && !mine && <Nudge since={g.since} skew={link.skew} who={name(waiting)} onForce={() => link.send({ t: "force" })} />}
-        {!((ph.t === "pay" || ph.t === "reoffer") && mine) && <Purse money={g.money} />}
+        {!picking && <MyBarn g={g} onLook={() => setLook(me)} />}
+        {covered
+          ? <div className="actions"><p className="hint">The computer is playing for you.</p><button className="go" onClick={() => link.send({ t: "back" })}>Take over again</button></div>
+          : <Actions g={g} name={name} act={act} openTrade={() => setSheet("trade")} openCounter={() => setCounter(true)} />}
+        {waiting !== null && !mine && !room.seats[waiting]!.cover && !g.players[waiting]!.bot && <Nudge since={g.since} skew={link.skew} who={name(waiting)} onForce={() => link.send({ t: "force" })} />}
+        {!picking && <Purse money={g.money} />}
       </footer>
 
+      <Effects g={g} />
+      {sheet === "leave" && (
+        <Sheet title="Leave the game?" onClose={() => setSheet(null)}>
+          <p>The computer will play for you until you come back. You can return from the home screen on this phone.</p>
+          <button className="go" onClick={() => setSheet(null)}>Keep playing</button>
+          <button className="second" onClick={() => { link.send({ t: "leave" }); setTimeout(exit, 150); }}>Leave</button>
+        </Sheet>
+      )}
       {look !== null && <PlayerSheet g={g} seat={look} onClose={() => setLook(null)} />}
       {sheet === "rules" && <RulesSheet onClose={() => setSheet(null)} />}
       {sheet === "log" && <Sheet title="History" onClose={() => setSheet(null)}><ol className="log">{[...g.events].reverse().map((e) => <li key={e.id}>{eventLine(e, me, name)}</li>)}</ol></Sheet>}
@@ -71,9 +85,9 @@ export function Game({ link }: { link: RoomLink }) {
       )}
       {result.event && (
         <Sheet title={resultTitle(result.event, me)} onClose={result.close}>
-          <p>{eventLine(result.event, me, name)}</p>
-          <div className="pile"><p>You were handed <b>{sum(result.event.mine!.got)}</b></p><Notes cards={result.event.mine!.got} empty={result.event.k === "accept" ? "Nothing, they took your money" : "No cards"} /></div>
-          <div className="pile"><p>You gave <b>{sum(result.event.mine!.gave)}</b></p><Notes cards={result.event.mine!.gave} empty="No cards" /></div>
+          <p>{eventLine({ ...result.event, mine: undefined }, me, name)}</p>
+          <div className="reveal"><div className="pile"><p>You were handed <b>{sum(result.event.mine!.got)}</b></p><Notes cards={result.event.mine!.got} empty={result.event.k === "accept" ? "Nothing, they took your money" : "No cards"} /></div>
+          <div className="pile"><p>You gave <b>{sum(result.event.mine!.gave)}</b></p><Notes cards={result.event.mine!.gave} empty="No cards" /></div></div>
           <button className="go" onClick={result.close}>Continue</button>
         </Sheet>
       )}
@@ -115,31 +129,53 @@ function statusLine(g: GameView, name: (i: number) => string): string {
   }
 }
 
-function Board({ link, waiting, onLook }: { link: RoomLink; waiting: number | null; onLook: (i: number) => void }) {
-  const { seats, game } = link.room!;
-  const g = game!;
-  // Me last, so my row sits next to my controls; everyone else in turn order after me.
-  const order = g.players.map((_, i) => (g.me + 1 + i) % g.players.length);
+function Herd({ herd, max = 10 }: { herd: GameView["players"][number]["herd"]; max?: number }) {
+  const owned = ANIMALS.filter((a) => herd[a.id]).reverse();
+  const shown = owned.length > max ? owned.slice(0, max - 1) : owned;
   return (
-    <ul className="board">
+    <span className="herd">
+      {shown.map((a) => {
+        const n = herd[a.id]!;
+        return <span key={a.id} className={n === SET_SIZE ? "beast full" : "beast"} style={{ background: GROUND[a.id] }} role="img" aria-label={count(n, a.id)}><Animal id={a.id} size={26} /><i key={n}>{n}</i></span>;
+      })}
+      {owned.length > shown.length && <span className="beast more">+{owned.length - shown.length}</span>}
+    </span>
+  );
+}
+
+/** Everyone else, side by side in turn order, each holding up their auction paddle. */
+function Rivals({ link, waiting, onLook }: { link: RoomLink; waiting: number | null; onLook: (i: number) => void }) {
+  const { seats, game } = link.room!;
+  const g = game!, ph = g.phase;
+  const order = g.players.slice(1).map((_, i) => (g.me + 1 + i) % g.players.length);
+  return (
+    <ul className={`rivals n${order.length}`}>
       {order.map((i) => {
-        const p = g.players[i]!;
+        const p = g.players[i]!, s = seats[i]!;
+        const bid = (ph.t === "bidding" || ph.t === "decide") && ph.bidder === i ? ph.bid : null;
         return (
-          <li key={i} className={`${waiting === i ? "active" : ""}${seats[i]?.online ? "" : " away"}`}>
-            <button onClick={() => onLook(i)} aria-label={`Details for ${i === g.me ? "you" : p.name}`}>
-            <span className="who"><span className={`dot p${i}`} /><b>{i === g.me ? "You" : p.name}</b><small>{seats[i]?.online ? cardsN(p.cards) : "offline"}</small></span>
-            <span className="herd">
-              {ANIMALS.filter((a) => p.herd[a.id]).map((a) => {
-                const n = p.herd[a.id]!;
-                return <span key={a.id} className={n === SET_SIZE ? "beast full" : "beast"} style={{ background: GROUND[a.id] }} role="img" aria-label={count(n, a.id)}><Animal id={a.id} size={26} /><i>{n}</i></span>;
-              })}
-              {Object.keys(p.herd).length === 0 && <small>No animals yet</small>}
-            </span>
+          <li key={i} className={`${waiting === i ? "active" : ""}${s.online || s.cover ? "" : " away"}`}>
+            <button onClick={() => onLook(i)} aria-label={`Details for ${p.name}`}>
+              <Paddle key={bid ?? "rest"} seat={i} text={bid === null ? [...p.name][0]!.toUpperCase() : String(bid)} up={bid !== null} />
+              <span className="who"><b>{p.name}</b><small>{s.cover ? "computer" : s.online ? cardsN(p.cards) : "offline"}</small></span>
+              <Herd herd={p.herd} max={order.length === 4 ? 6 : order.length === 3 ? 8 : 10} />
             </button>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+function MyBarn({ g, onLook }: { g: GameView; onLook: () => void }) {
+  const herd = g.players[g.me]!.herd;
+  const ph = g.phase;
+  const leading = (ph.t === "bidding" || ph.t === "decide") && ph.bidder === g.me;
+  return (
+    <button className="mybarn" onClick={onLook} aria-label="Your barn">
+      <Paddle key={leading ? ph.bid : "rest"} seat={g.me} text={leading ? String(ph.bid) : "You"} up={leading} />
+      {Object.keys(herd).length ? <Herd herd={herd} /> : <span className="empty">Your barn is empty</span>}
+    </button>
   );
 }
 
@@ -152,52 +188,63 @@ function outcome(g: GameView) {
   return { event: g.events[i]!, set: g.events.slice(i + 1).some((e) => e.k === "set") };
 }
 
-function Stage({ g, skew, name }: { g: GameView; skew: number; name: (i: number) => string }) {
-  const ph = g.phase;
-  if (ph.t === "over") return null;
-  if (ph.t === "turn") {
-    const o = outcome(g);
-    if (!o) return <section className="scene"><Barn className="barn" /><Hills /></section>;
-    const e = o.event, animal = e.animal!;
-    return (
-      <section className="scene" style={{ background: GROUND[animal] }}>
-        <Hills />
-        <div className="lot">
-          <figure><Animal id={animal} size={120} label={animalName[animal]} /></figure>
-          <div className={o.set ? "news set" : "news"} key={e.id}>
-            <p>{eventLine({ ...e, mine: undefined }, g.me, name)}</p>
-            {o.set && <b>Full set!</b>}
-          </div>
-        </div>
-      </section>
-    );
-  }
-  const bid = ph.t === "bidding" || ph.t === "decide" ? ph.bid : ph.t === "pay" ? ph.amount : null;
-  const two = "count" in ph && ph.count === 2;
+/** The show ring: bunting, a sunburst in the animal's colour, hay, and the animal on its stand. */
+function Ring({ animal, sign, mine, children, two, plate, onlookers }: { animal: AnimalId | null; sign: string; mine: boolean; children?: React.ReactNode; two?: boolean; plate?: boolean; onlookers?: boolean }) {
   return (
-    <section className="scene" style={{ background: GROUND[ph.animal] }}>
-      <Hills />
-      <div className="lot">
-        <figure>
-          <Animal id={ph.animal} size={120} label={animalName[ph.animal]} />
-          <figcaption><b>{cap(two ? count(2, ph.animal) : animalName[ph.animal])}</b> {VALUE[ph.animal]}</figcaption>
-        </figure>
-        {bid !== null && (
-          <div className="tag bid" key={bid}>
-            <TagShape />
-            <b>{bid}</b>
-            {ph.t === "bidding" && <Clock endsAt={ph.endsAt} skew={skew} total={ph.bid > 0 ? RAISE_MS : bustNow(g) ? RERUN_MS : OPENING_MS} />}
-          </div>
-        )}
-        {ph.t === "reply" && <div className="facedown"><div className="covers big" aria-hidden>{Array.from({ length: Math.min(ph.cards, 8) }, (_, i) => <span key={i} />)}</div><p>{ph.from === g.me ? "You" : name(ph.from)} put down <b>{cardsN(ph.cards)}</b></p></div>}
+    <section className="ring" style={{ "--glow": animal ? GROUND[animal] : "#ffd65c" } as React.CSSProperties}>
+      <div className="burst" aria-hidden />
+      <Bunting />
+      <div className="floor" aria-hidden />
+      <Hay className="l" /><Hay className="r" />
+      <h1 className={mine ? "sign mine" : "sign"} aria-live="polite"><span>{sign}</span></h1>
+      <div className={children ? "show" : "show alone"}>
+        <div className={two ? "stand two" : "stand"} key={animal ?? "none"}>
+          {onlookers ? <><Pet id="goat" /><Pet id="cow" /><Pet id="pig" /></> : animal && <><Pet id={animal} label={animalName[animal]} />{two && <Pet id={animal} />}</>}
+          {plate && animal && <p className="plate"><b>{cap(animalName[animal])}</b> {VALUE[animal]}</p>}
+        </div>
+        {children}
       </div>
     </section>
   );
 }
 
+function Stage({ g, skew, name, mine }: { g: GameView; skew: number; name: (i: number) => string; mine: boolean }) {
+  const ph = g.phase, sign = statusLine(g, name);
+  if (ph.t === "over") return null;
+  if (ph.t === "turn") {
+    const o = outcome(g);
+    if (!o) return <Ring animal={null} sign={sign} mine={mine} onlookers />;
+    const e = o.event, sold = e.k === "sold" || e.k === "bought";
+    return (
+      <Ring animal={e.animal!} sign={sign} mine={mine} two={!sold && e.n === 2}>
+        <div className="news" key={e.id}>
+          {o.set ? <Rosette text="4" /> : <b className="stamp">{sold ? "Sold!" : e.k === "free" ? "Free!" : e.k === "accept" ? "Deal!" : "Won!"}</b>}
+          <p>{eventLine({ ...e, mine: undefined }, g.me, name)}{o.set ? " Full set!" : ""}</p>
+        </div>
+      </Ring>
+    );
+  }
+  const bid = ph.t === "bidding" || ph.t === "decide" ? ph.bid : ph.t === "pay" ? ph.amount : null;
+  return (
+    <Ring animal={ph.animal} sign={sign} mine={mine} two={"count" in ph && ph.count === 2} plate>
+      <div className="side">
+        {bid !== null && (
+          <div className="tag bid" key={bid}>
+            <TagShape />
+            <b className={bid > 999 ? "long" : ""}>{bid}</b>
+            {ph.t === "bidding" && <Clock endsAt={ph.endsAt} skew={skew} total={ph.span ?? CLOCKS.normal.raise} called={ph.bid > 0} />}
+          </div>
+        )}
+        {ph.t === "reply" && <div className="facedown"><div className="covers" aria-hidden>{Array.from({ length: Math.min(ph.cards, 8) }, (_, i) => <span key={i} />)}</div><p>{ph.from === g.me ? "You" : name(ph.from)} put down <b>{cardsN(ph.cards)}</b></p></div>}
+      </div>
+    </Ring>
+  );
+}
+
 /** The strip under the scene: a big moment if there is one, otherwise the last two things that happened. */
-function News({ g, name, onOpen }: { g: GameView; name: (i: number) => string; onOpen: () => void }) {
+function News({ g, name, waitingOn, onOpen }: { g: GameView; name: (i: number) => string; waitingOn: string | null; onOpen: () => void }) {
   const ph = g.phase;
+  if (waitingOn) return <div className="notice"><p>{waitingOn} is offline. The computer will step in shortly.</p></div>;
   if ((ph.t === "pay" && ph.payer === g.me) || (ph.t === "turn" && outcome(g))) return null;
   const bust = g.events.at(-1);
   if (bustNow(g) && bust) return (
@@ -235,15 +282,21 @@ function PlayerSheet({ g, seat, onClose }: { g: GameView; seat: number; onClose:
   );
 }
 
-function Clock({ endsAt, skew, total }: { endsAt: number; skew: number; total: number }) {
+function Clock({ endsAt, skew, total, called }: { endsAt: number; skew: number; total: number; called: boolean }) {
   const left = () => Math.max(0, endsAt - (Date.now() + skew));
   const [ms, setMs] = useState(left);
-  useEffect(() => { setMs(left()); const t = setInterval(() => setMs(left()), 200); return () => clearInterval(t); }, [endsAt, skew]);
+  useEffect(() => { setMs(left()); const t = setInterval(() => setMs(left()), 100); return () => clearInterval(t); }, [endsAt, skew]);
+  const s = Math.ceil(ms / 1000);
+  useEffect(() => { if (s > 0 && s <= 3) play("tick"); }, [s]);
+  const part = ms / total;
   return (
-    <span className={ms < 3000 ? "clock soon" : "clock"}>
-      <span className="bar"><span style={{ transform: `scaleX(${Math.min(1, ms / total)})` }} /></span>
-      <span role="timer">{Math.ceil(ms / 1000)} s</span>
-    </span>
+    <>
+      <span className={ms < 3000 ? "clock soon" : "clock"}>
+        <span className="bar"><span style={{ transform: `scaleX(${Math.min(1, part)})` }} /></span>
+        <span role="timer">{s} s</span>
+      </span>
+      {called && part < 0.66 && ms > 0 && <span className="call" key={part < 0.33 ? 2 : 1}>{part < 0.33 ? "Going twice!" : "Going once"}</span>}
+    </>
   );
 }
 
@@ -282,25 +335,32 @@ function Actions({ g, name, act, openTrade, openCounter }: {
 function Bids({ ph, me, act }: { ph: Ph<"bidding">; me: number; act: (a: Action) => void }) {
   const cap = ph.caps[me];
   const leading = ph.bidder === me;
-  // A new bid moves the numbers under your thumb, so pause the buttons for a moment.
+  // A new bid changes the prices under your thumb, so the buttons lock for a moment. A tap also only
+  // counts if the price is still the one you saw when your finger went down; the server checks that too.
   const [settling, setSettling] = useState(false);
   const last = useRef(ph.bid);
+  const seen = useRef<number | null>(null);
   useEffect(() => {
     if (last.current === ph.bid) return;
     last.current = ph.bid;
     setSettling(true);
-    const t = setTimeout(() => setSettling(false), 350);
+    const t = setTimeout(() => setSettling(false), 650);
     return () => clearTimeout(t);
   }, [ph.bid]);
+  const bid = (amount: number) => {
+    const price = seen.current ?? ph.bid;
+    seen.current = null;
+    if (price === ph.bid) act({ t: "bid", auction: ph.auction, amount, on: ph.bid });
+  };
   return (
     <div className="actions">
       <div className="bids">
         {[10, 50, 100].map((up) => {
           const amount = ph.bid + up;
-          return <button key={up} className="bidbtn" disabled={leading || settling || (cap !== undefined && amount > cap)} onClick={() => act({ t: "bid", auction: ph.auction, amount })}><b>{amount}</b><span>+{up}</span></button>;
+          return <button key={up} className={`bidbtn b${up}`} disabled={leading || settling || (cap !== undefined && amount > cap)} onPointerDown={() => { seen.current = ph.bid; }} onClick={() => bid(amount)}><b>{amount}</b><span>+{up}</span></button>;
         })}
       </div>
-      {cap !== undefined && <p className="hint">{cap ? `You can bid up to ${cap}, the money you showed.` : "You showed you have no money, so you can't bid."}</p>}
+      {cap !== undefined && <p className="hint">{cap ? `You can bid up to ${cap}.` : "You have no money to bid with."}</p>}
     </div>
   );
 }
@@ -312,7 +372,7 @@ function Nudge({ since, skew, who, onForce }: { since: number; skew: number; who
     const t = setTimeout(() => setReady(true), Math.max(0, since + FORCE_AFTER_MS - (Date.now() + skew)) + 300);
     return () => clearTimeout(t);
   }, [since, skew]);
-  return ready ? <button className="second" onClick={onForce}>{who} is taking a while. Play for them</button> : null;
+  return ready ? <button className="second" onClick={onForce}>{who} is taking a while. Let the computer play</button> : null;
 }
 
 function TradeSheet({ g, name, onClose, onOffer }: { g: GameView; name: (i: number) => string; onClose: () => void; onOffer: (o: TradeOption, cards: number[]) => void }) {
@@ -351,12 +411,18 @@ function Results({ link }: { link: RoomLink }) {
   const names = winners.map((w) => (w.player === g.me ? "You" : g.players[w.player]!.name));
   return (
     <main className="results">
-      <div className="scene front" aria-hidden><Barn className="barn" /><Hills /><div className="parade">{(table[0]!.sets.length ? table[0]!.sets.slice(-4) : (["cow"] as AnimalId[])).map((id) => <Animal key={id} id={id} size={80} />)}</div></div>
+      <Confetti count={70} />
+      <div className="winner" aria-hidden>
+        <div className="burst" />
+        <Bunting />
+        <div className="parade">{(table[0]!.sets.length ? table[0]!.sets.slice(-3) : (["cow"] as AnimalId[])).map((id) => <Pet key={id} id={id} />)}</div>
+        <Rosette text="1" />
+      </div>
       <h1>{names.length > 1 ? `${names.join(" and ")} share the win` : names[0] === "You" ? "You win!" : `${names[0]} wins!`}</h1>
       <ol>
         {table.map((s) => (
           <li key={s.player} className={s.total === top ? "won" : ""}>
-            <div className="line"><span className={`dot p${s.player}`} /><b>{s.player === g.me ? "You" : g.players[s.player]!.name}</b><strong>{s.total}</strong></div>
+            <div className="line"><Paddle seat={s.player} text={[...g.players[s.player]!.name][0]!.toUpperCase()} /><b>{s.player === g.me ? "You" : g.players[s.player]!.name}</b><strong>{s.total}</strong></div>
             <div className="herd">{s.sets.map((id) => <span key={id} className="beast" style={{ background: GROUND[id] }} role="img" aria-label={animalName[id]}><Animal id={id} size={34} /></span>)}</div>
             <small>{s.sets.length ? `${s.base} × ${s.sets.length} ${s.sets.length === 1 ? "set" : "sets"}` : "No complete sets"}</small>
           </li>

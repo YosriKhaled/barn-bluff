@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import qrcode from "qrcode-generator";
-import { MAX_PLAYERS, MIN_PLAYERS } from "../game/config";
+import { CLOCKS, MAX_PLAYERS, MIN_PLAYERS, type Speed } from "../game/config";
 import { CODE_CHARS, CODE_RE, NAME_MAX } from "../game/protocol";
-import { Animal, Barn, Hills, TagShape } from "./art";
+import { Barn, Bunting, Paddle, Pet, TagShape } from "./art";
 import { Game } from "./Game";
 import { createRoom, store, useRoom, type RoomLink } from "./net";
-import { errors } from "./strings";
+import { errors, speedName } from "./strings";
 import { RulesSheet } from "./ui";
 
 const codeFromUrl = () => {
@@ -41,11 +41,17 @@ function Home({ open }: { open: (c: string) => void }) {
     try { open(await createRoom()); } catch { setProblem("Couldn't create a game. Check your connection and try again."); setBusy(false); }
   };
   return (
-    <main className="home">
-      <div className="scene front" aria-hidden><Barn className="barn" /><Hills /><div className="parade"><Animal id="goat" size={78} /><Animal id="cow" size={124} /><Animal id="pig" size={82} /></div></div>
-      <h1>Barn Bluff</h1>
-      <p className="lede">Bid for animals, bluff your friends, and finish with the best barn. For 3 to 5 players.</p>
-      {last && <button className="back" onClick={() => open(last)}>Go back to game {last}</button>}
+    <main className="front">
+      <div className="poster">
+        <div className="burst" aria-hidden />
+        <Bunting />
+        <h1>Barn Bluff</h1>
+        <div className="yard" aria-hidden><Barn className="barn" /><div className="grass" /><div className="parade"><Pet id="goat" /><Pet id="cow" /><Pet id="pig" /></div><Pet id="rooster" className="lookout" /></div>
+      </div>
+      <div className="stall">
+      <div className="awning" aria-hidden />
+      <p className="lede">Bid for animals, bluff your friends, and finish with the best barn.</p>
+      {last && <button className="second" onClick={() => open(last)}>Go back to game {last}</button>}
       <button className="go" onClick={start} disabled={busy}>{busy ? "Creating your game" : "Start a new game"}</button>
       <form className="join" onSubmit={(e) => { e.preventDefault(); if (CODE_RE.test(code)) open(code); else setProblem("Codes are 4 letters. Check it with whoever invited you."); }}>
         <label htmlFor="code">Have a code?</label>
@@ -57,6 +63,7 @@ function Home({ open }: { open: (c: string) => void }) {
       </form>
       {problem && <p className="problem" role="alert">{problem}</p>}
       <button className="plain" onClick={() => setRules(true)}>How to play</button>
+      </div>
       {rules && <RulesSheet onClose={() => setRules(false)} />}
     </main>
   );
@@ -83,7 +90,7 @@ function Room({ code, exit }: { code: string; exit: () => void }) {
     body = <main className="home"><h1>No game here</h1><p className="lede">{errors.no_room}</p><button className="go" onClick={exit}>Go to the start</button></main>;
   } else if (!room) {
     body = <Opening code={code} exit={exit} />;
-  } else if (room.game) body = <Game link={link} />;
+  } else if (room.game) body = <Game link={link} exit={exit} />;
   else if (room.me === null) body = room.started ? <Claim link={link} exit={exit} /> : <Enter link={link} />;
   else body = <Lobby link={link} exit={exit} />;
 
@@ -164,27 +171,32 @@ function Lobby({ link, exit }: { link: RoomLink; exit: () => void }) {
   };
   return (
     <main className="lobby">
-      <div className="invite">
-        <div className="tag"><TagShape /><b className="code">{room.code}</b></div>
+      <Bunting />
+      <div className="ticket">
+        <div><span>Game code</span><b>{room.code}</b><small>{url.replace(/^https?:\/\//, "")}</small></div>
         <Qr url={url} />
       </div>
-      <button className="second" onClick={share}>{copied ? "Link copied" : "Invite friends"}</button>
-      <p className="url">{url.replace(/^https?:\/\//, "")}</p>
+      <button className="go" onClick={share}>{copied ? "Link copied" : "Invite friends"}</button>
       <h2>Players</h2>
       <ul className="seats">
         {room.seats.map((s, i) => (
-          <li key={i}>
-            <span className={`dot p${i}`} />
-            <span className="who">{s.name}{i === room.me ? " (you)" : ""}</span>
-            <small>{s.bot ? "computer" : !s.online ? "offline" : i === room.host ? "host" : ""}</small>
+          <li key={i} className={s.online ? "" : "away"}>
+            <Paddle seat={i} text={[...s.name][0]!.toUpperCase()} />
+            <span className="who"><b>{s.name}{i === room.me ? " (you)" : ""}</b><small>{s.bot ? "Computer player" : !s.online ? "Offline" : i === room.host ? "Host" : "Ready"}</small></span>
             {host && i !== room.me && <button className="plain" onClick={() => link.send({ t: "kick", seat: i })}>Remove</button>}
           </li>
         ))}
+        {host && room.seats.length < MAX_PLAYERS && <li className="open"><button onClick={() => link.send({ t: "bot" })}><span aria-hidden>+</span>Add a computer player</button></li>}
       </ul>
-      {host && room.seats.length < MAX_PLAYERS && <button className="plain" onClick={() => link.send({ t: "bot" })}>Add a computer player</button>}
+      <fieldset className="speed" disabled={!host}>
+        <legend>Auction speed</legend>
+        {(Object.keys(CLOCKS) as Speed[]).map((k) => (
+          <label key={k}><input type="radio" name="speed" checked={room.speed === k} onChange={() => link.send({ t: "speed", speed: k })} /><span><b>{speedName[k]}</b><small>{CLOCKS[k].raise / 1000} s per bid</small></span></label>
+        ))}
+      </fieldset>
       <div className="lobby-foot">
         {host
-          ? <button className="go" disabled={missing > 0} onClick={() => link.send({ t: "start" })}>{missing > 0 ? `Waiting for ${missing} more` : "Start the game"}</button>
+          ? <button className={missing > 0 ? "second" : "go start"} disabled={missing > 0} onClick={() => link.send({ t: "start" })}>{missing > 0 ? `Waiting for ${missing} more` : "Start the game"}</button>
           : <p className="lede">{room.seats[room.host]?.name} will start the game.</p>}
         <div className="row">
           <button className="plain" onClick={() => setRules(true)}>How to play</button>

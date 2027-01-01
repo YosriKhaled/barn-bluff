@@ -3,8 +3,8 @@
  * `apply` and `tick` take a state and return a new one. Rule breaks throw RuleError.
  */
 import {
-  ANIMALS, BID_STEP, DONKEY_PAYOUTS, MAX_BID, OPENING_MS, RAISE_MS, RERUN_MS,
-  SET_SIZE, STARTING_MONEY, VALUE, type AnimalId,
+  ANIMALS, BID_STEP, CLOCKS, DONKEY_PAYOUTS, MAX_BID,
+  SET_SIZE, STARTING_MONEY, VALUE, type AnimalId, type Clock,
 } from "./config";
 
 export type Rnd = () => number;
@@ -14,7 +14,7 @@ export interface Player { name: string; bot: boolean; money: number[]; herd: Her
 
 export type Phase =
   | { t: "turn" }
-  | { t: "bidding"; auction: number; animal: AnimalId; bid: number; bidder: number | null; endsAt: number; caps: Record<number, number> }
+  | { t: "bidding"; auction: number; animal: AnimalId; bid: number; bidder: number | null; endsAt: number; span: number; caps: Record<number, number> }
   | { t: "decide"; animal: AnimalId; bid: number; bidder: number; caps: Record<number, number> }
   | { t: "pay"; animal: AnimalId; amount: number; payer: number; payee: number }
   | { t: "reoffer"; from: number; to: number; animal: AnimalId; count: number }
@@ -23,7 +23,7 @@ export type Phase =
 
 export type EventKind =
   | "start" | "donkey" | "auction" | "sold" | "bought" | "free" | "bust"
-  | "offer" | "accept" | "win" | "tie" | "tieWin" | "set" | "forced" | "rejoin" | "over";
+  | "offer" | "accept" | "win" | "tie" | "tieWin" | "set" | "cover" | "back" | "rejoin" | "over";
 
 export interface GameEvent {
   id: number;
@@ -50,13 +50,14 @@ export interface GameState {
   phase: Phase;
   /** When the current phase began, for the "play for them" button. */
   since: number;
+  clock?: Clock;
   events: GameEvent[];
   nextEvent: number;
 }
 
 export type Action =
   | { t: "auction" }
-  | { t: "bid"; auction: number; amount: number }
+  | { t: "bid"; auction: number; amount: number; on?: number }
   | { t: "take" }
   | { t: "buy" }
   | { t: "pay"; cards: number[] }
@@ -86,8 +87,9 @@ function shuffle<T>(items: T[], rnd: Rnd): T[] {
   return a;
 }
 
-export function newGame(players: { name: string; bot: boolean }[], rnd: Rnd, now: number): GameState {
+export function newGame(players: { name: string; bot: boolean }[], rnd: Rnd, now: number, clock: Clock = CLOCKS.normal): GameState {
   const s: GameState = {
+    clock,
     players: players.map((p) => ({ name: p.name, bot: p.bot, money: [...STARTING_MONEY], herd: {} })),
     deck: shuffle(ANIMALS.flatMap((a) => Array<AnimalId>(SET_SIZE).fill(a.id)), rnd),
     turn: Math.floor(rnd() * players.length),
@@ -140,6 +142,7 @@ export function tradeOptions(herds: Herd[], me: number): TradeOption[] {
   return out;
 }
 
+const clockOf = (s: GameState) => s.clock ?? CLOCKS.normal;
 const herdsOf = (s: GameState) => s.players.map((p) => p.herd);
 
 function giveAnimal(s: GameState, to: number, animal: AnimalId, n: number, from?: number) {
@@ -172,7 +175,7 @@ function nextTurn(s: GameState, now: number) {
 }
 
 function startBidding(s: GameState, animal: AnimalId, caps: Record<number, number>, ms: number, now: number) {
-  setPhase(s, { t: "bidding", auction: ++s.auctions, animal, bid: 0, bidder: null, endsAt: now + ms, caps }, now);
+  setPhase(s, { t: "bidding", auction: ++s.auctions, animal, bid: 0, bidder: null, endsAt: now + ms, span: ms, caps }, now);
 }
 
 /** Whose move is the game waiting for? Null while bidding or finished. */
@@ -216,7 +219,7 @@ export function apply(state: GameState, me: number, action: Action, now: number)
         log(s, { k: "donkey", n: s.donkeys, amount });
       }
       log(s, { k: "auction", p: me, animal });
-      startBidding(s, animal, {}, OPENING_MS, now);
+      startBidding(s, animal, {}, clockOf(s).opening, now);
       return s;
     }
 
@@ -225,12 +228,14 @@ export function apply(state: GameState, me: number, action: Action, now: number)
       const { amount } = action;
       if (!Number.isInteger(amount) || amount % BID_STEP !== 0 || amount < BID_STEP || amount > MAX_BID) fail("bad_bid");
       if (ph.bidder === me) fail("own_bid");
-      if (amount <= ph.bid) fail("outbid");
+      // `on` is the price the player was looking at. If it has moved, they never meant this bid.
+      if (amount <= ph.bid || (action.on !== undefined && action.on !== ph.bid)) fail("outbid");
       const cap = ph.caps[me];
       if (cap !== undefined && amount > cap) fail("capped");
       ph.bid = amount;
       ph.bidder = me;
-      ph.endsAt = now + RAISE_MS;
+      ph.span = clockOf(s).raise;
+      ph.endsAt = now + ph.span;
       return s;
     }
 
@@ -240,7 +245,7 @@ export function apply(state: GameState, me: number, action: Action, now: number)
       const total = sum(bidder.money);
       if (total < ph.bid) {
         log(s, { k: "bust", p: ph.bidder, animal: ph.animal, amount: ph.bid, cards: sortCards(bidder.money) });
-        startBidding(s, ph.animal, { ...ph.caps, [ph.bidder]: total }, RERUN_MS, now);
+        startBidding(s, ph.animal, { ...ph.caps, [ph.bidder]: total }, clockOf(s).rerun, now);
       } else {
         setPhase(s, { t: "pay", animal: ph.animal, amount: ph.bid, payer: ph.bidder, payee: me }, now);
       }
@@ -343,25 +348,6 @@ export function bestPayment(hand: number[], amount: number): number[] | null {
   let pick: number | null = null;
   for (const t of best.keys()) if (t >= amount && (pick === null || t < pick)) pick = t;
   return pick === null ? null : sortCards(best.get(pick)!);
-}
-
-/** A neutral move for a player who has gone quiet. */
-export function defaultMove(s: GameState): { seat: number; action: Action } | null {
-  const seat = waitingFor(s);
-  if (seat === null) return null;
-  const ph = s.phase;
-  switch (ph.t) {
-    case "turn": {
-      if (s.deck.length > 0) return { seat, action: { t: "auction" } };
-      const o = tradeOptions(herdsOf(s), seat)[0]!;
-      return { seat, action: { t: "trade", to: o.to, animal: o.animal, cards: [] } };
-    }
-    case "decide": return { seat, action: { t: "take" } };
-    case "pay": return { seat, action: { t: "pay", cards: bestPayment(s.players[seat]!.money, ph.amount)! } };
-    case "reoffer": return { seat, action: { t: "reoffer", cards: [] } };
-    case "reply": return { seat, action: { t: "accept" } };
-    default: return null;
-  }
 }
 
 export interface Score { player: number; sets: AnimalId[]; base: number; total: number }

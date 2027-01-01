@@ -11,11 +11,14 @@ export function Sheet({ title, onClose, children }: { title: string; onClose?: (
     <div className="sheet-back" onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}
         onKeyDown={(e) => { if (e.key === "Escape") onClose?.(); }}>
-        <div className="sheet-head">
-          <h2>{title}</h2>
-          {onClose && <button className="plain" onClick={onClose}>Close</button>}
+        <div className="awning" aria-hidden />
+        <div className="sheet-body">
+          <div className="sheet-head">
+            <h2>{title}</h2>
+            {onClose && <button className="plain" onClick={onClose}>Close</button>}
+          </div>
+          {children}
         </div>
-        {children}
       </div>
     </div>
   );
@@ -54,14 +57,15 @@ export function Purse({ money }: { money: number[] }) {
     if (Date.now() - at.current < 300) timer.current = setTimeout(() => setHeld(false), 3000); else setHeld(false);
   };
   useEffect(() => { window.addEventListener("blur", cover); return () => { window.removeEventListener("blur", cover); clearTimeout(timer.current); }; }, []);
+  const fan = Math.min(money.length, 13);
   return (
-    <button className="purse" onPointerDown={show} onPointerUp={hide} onPointerCancel={cover}
+    <button className={held ? "purse open" : "purse"} onPointerDown={show} onPointerUp={hide} onPointerCancel={cover}
       onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) show(); } }} onKeyUp={hide} onBlur={cover}
       onContextMenu={(e) => e.preventDefault()}>
       {held
         ? <><span className="purse-total">You have <b>{sum(money)}</b></span><Notes cards={money} empty="No money left" /></>
-        : <><span className="purse-total">Tap or hold to see your money</span>
-          <span className="covers" aria-hidden>{money.slice(0, 12).map((_, i) => <span key={i} />)}</span>
+        : <><span className="fan" aria-hidden>{Array.from({ length: fan }, (_, i) => <span key={i} style={{ "--i": i - (fan - 1) / 2 } as React.CSSProperties} />)}</span>
+          <span className="purse-total">Tap or hold to see your money</span>
           <span className="purse-count">{cardsN(money.length)}</span></>}
     </button>
   );
@@ -110,6 +114,7 @@ export function RulesSheet({ onClose }: { onClose: () => void }) {
         <p>You can bid more than you have. If you win and can't pay, everyone sees your money and the auction restarts.</p>
         <p>If you both hold two of an animal, the trade is for both. If offers tie, the challenger offers again. If they tie twice, the challenger wins.</p>
         <p>Each donkey gives everyone money: 50, then 100, 200 and 500.</p>
+        <p>If you lose your connection or leave, the computer plays for you until you come back.</p>
         <h3>Scoring</h3>
         <p>Add up your sets, then multiply by how many sets you have. Leftover money is worth nothing.</p>
         <ul className="values">

@@ -1,14 +1,20 @@
 import { Server, getServerByName, routePartykitRequest, type Connection, type WSMessage } from "partyserver";
 import { botAction } from "../game/bot";
-import { FORCE_AFTER_MS, MAX_PLAYERS, MIN_PLAYERS } from "../game/config";
+import { CLOCKS, COVER_AFTER_MS, FORCE_AFTER_MS, MAX_PLAYERS, MIN_PLAYERS, type Speed } from "../game/config";
 import {
-  RuleError, addEvent, apply, defaultMove, newGame, tick, viewFor, waitingFor, type GameState, type Rnd,
+  RuleError, addEvent, apply, newGame, tick, viewFor, waitingFor, type GameState, type Rnd,
 } from "../game/engine";
 import { CODE_CHARS, CODE_RE, NAME_MAX, type ClientMessage, type ErrorCode, type RoomView, type ServerMessage } from "../game/protocol";
 
 interface Env { Room: DurableObjectNamespace<Room>; ASSETS: Fetcher }
-interface Seat { name: string; bot: boolean; token: string | null }
-interface Stored { code: string; seats: Seat[]; game: GameState | null; botAt: number | null; touched: number }
+interface Seat {
+  name: string; bot: boolean; token: string | null;
+  /** The computer is playing for this person. */
+  cover?: boolean;
+  /** When this person was first seen to be disconnected. */
+  awayAt?: number | null;
+}
+interface Stored { code: string; seats: Seat[]; game: GameState | null; botAt: number | null; touched: number; speed?: Speed }
 
 const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STALE_MS = 75_000;
@@ -100,11 +106,12 @@ export class Room extends Server<Env> {
   }
 
   async onClose(conn: Connection) {
+    if (this.room) { this.noteAway(conn.id); await this.save(conn.id); }
     this.broadcastRoom(conn.id);
   }
 
-  onError(conn: Connection) {
-    this.broadcastRoom(conn.id);
+  async onError(conn: Connection) {
+    await this.onClose(conn);
   }
 
   async onAlarm() {
@@ -116,6 +123,8 @@ export class Room extends Server<Env> {
       return;
     }
     this.advance(now);
+    this.noteAway();
+    this.coverStep(now);
     this.botStep(now);
     await this.save();
     this.broadcastRoom();
@@ -126,8 +135,11 @@ export class Room extends Server<Env> {
   private handle(token: string | null, msg: ClientMessage) {
     const room = this.room!;
     if (!token) throw new Refusal("bad");
-    if (msg.t === "hello") return;
     const me = room.seats.findIndex((s) => s.token === token);
+    if (msg.t === "hello") {
+      if (me >= 0) { room.seats[me]!.awayAt = null; this.handBack(me); }
+      return;
+    }
 
     if (msg.t === "join") {
       if (me >= 0) return;
@@ -145,6 +157,8 @@ export class Room extends Server<Env> {
       if (me >= 0 || !room.game || !seat || seat.bot) throw new Refusal("bad");
       if (this.onlineTokens().has(seat.token!)) throw new Refusal("seat_taken");
       seat.token = token;
+      seat.awayAt = null;
+      this.handBack(msg.seat);
       room.game = addEvent(room.game, { k: "rejoin", p: msg.seat });
       return;
     }
@@ -154,6 +168,15 @@ export class Room extends Server<Env> {
     switch (msg.t) {
       case "leave":
         if (!room.game) room.seats.splice(me, 1);
+        else if (room.game.phase.t !== "over") this.cover(me);
+        return;
+      case "back":
+        this.handBack(me);
+        return;
+      case "speed":
+        if (!isHost) throw new Refusal("not_host");
+        if (room.game || !Object.hasOwn(CLOCKS, msg.speed)) throw new Refusal("bad");
+        room.speed = msg.speed;
         return;
       case "kick":
         if (!isHost) throw new Refusal("not_host");
@@ -173,24 +196,25 @@ export class Room extends Server<Env> {
         if (!isHost) throw new Refusal("not_host");
         if (room.game) throw new Refusal("started");
         if (room.seats.length < MIN_PLAYERS) throw new Refusal("too_few");
-        this.setGame(newGame(room.seats, rnd, Date.now()));
+        this.setGame(newGame(room.seats, rnd, Date.now(), CLOCKS[room.speed ?? "normal"]));
         return;
       case "again":
         if (!isHost) throw new Refusal("not_host");
         if (room.game?.phase.t !== "over") throw new Refusal("bad");
         room.game = null; // back to the lobby, so people can join or leave
         room.botAt = null;
+        for (const seat of room.seats) seat.cover = false;
         return;
       case "force": {
         const g = room.game;
         const who = g ? waitingFor(g) : null;
         if (!g || who === null || who === me || Date.now() - g.since < FORCE_AFTER_MS) throw new Refusal("not_now");
-        const move = defaultMove(g)!;
-        this.setGame(apply(addEvent(g, { k: "forced", p: me, q: who }), move.seat, move.action, Date.now()));
+        this.cover(who);
         return;
       }
       case "act":
         if (!room.game || !msg.a || typeof msg.a !== "object") throw new Refusal("not_now");
+        this.handBack(me);
         this.setGame(apply(room.game, me, msg.a, Date.now()));
         return;
       default:
@@ -209,14 +233,53 @@ export class Room extends Server<Env> {
 
   private setGame(g: GameState) {
     this.room!.game = g;
-    this.room!.botAt = this.readyBots().length ? Date.now() + (g.phase.t === "turn" ? 2600 : 900) + Math.floor(rnd() * 1300) : null;
+    // Long enough for people to read a result, and to answer a bid before the price moves again.
+    const pause = g.phase.t === "turn" ? 2800 : g.phase.t === "bidding" ? 1500 : 1000;
+    this.room!.botAt = this.readyBots().length ? Date.now() + pause + Math.floor(rnd() * 1300) : null;
+  }
+
+  /** Let the computer play this seat until its owner is back. */
+  private cover(seat: number) {
+    const room = this.room!, s = room.seats[seat]!;
+    if (s.bot || s.cover || !room.game) return;
+    s.cover = true;
+    this.setGame(addEvent(room.game, { k: "cover", p: seat }));
+  }
+
+  private handBack(seat: number) {
+    const room = this.room!, s = room.seats[seat]!;
+    if (!s.cover) return;
+    s.cover = false;
+    if (room.game) this.setGame({ ...addEvent(room.game, { k: "back", p: seat }), since: Date.now() });
+  }
+
+  /** Keep track of how long each person has been disconnected. */
+  private noteAway(except?: string) {
+    const online = this.onlineTokens(except);
+    for (const s of this.room!.seats) {
+      if (!s.token) continue;
+      s.awayAt = online.has(s.token) ? null : s.awayAt ?? Date.now();
+    }
+  }
+
+  /** The person everyone is waiting for, if nobody is covering for them. */
+  private awaited(): Seat | null {
+    const g = this.room!.game;
+    const who = g ? waitingFor(g) : null;
+    const s = who === null ? null : this.room!.seats[who]!;
+    return s && !s.bot && !s.cover ? s : null;
+  }
+
+  private coverStep(now: number) {
+    const s = this.awaited();
+    if (s?.awayAt && now - s.awayAt >= COVER_AFTER_MS && this.humansOnline() > 0) this.cover(this.room!.seats.indexOf(s));
   }
 
   private readyBots() {
     const g = this.room?.game;
     if (!g) return [];
     return g.players.flatMap((p, seat) => {
-      const action = p.bot ? botAction(viewFor(g, seat), rnd) : null;
+      const action = p.bot || this.room!.seats[seat]?.cover ? botAction(viewFor(g, seat), rnd) : null;
       return action ? [{ seat, action }] : [];
     });
   }
@@ -252,8 +315,8 @@ export class Room extends Server<Env> {
     return out;
   }
 
-  private humansOnline() {
-    const on = this.onlineTokens();
+  private humansOnline(except?: string) {
+    const on = this.onlineTokens(except);
     return this.room?.seats.filter((s) => s.token && on.has(s.token)).length ?? 0;
   }
 
@@ -264,12 +327,17 @@ export class Room extends Server<Env> {
     return i >= 0 ? i : Math.max(0, seats.findIndex((s) => !s.bot));
   }
 
-  private async save() {
+  private async save(except?: string) {
     const room = this.room!;
     await this.ctx.storage.put("room", room);
     const times = [Math.max(room.touched, Date.now() - ROOM_LIFETIME_MS + 3_600_000) + ROOM_LIFETIME_MS];
     if (room.game?.phase.t === "bidding") times.push(room.game.phase.endsAt);
-    if (room.botAt !== null && this.humansOnline() > 0) times.push(room.botAt);
+    if (this.humansOnline(except) > 0) {
+      if (room.botAt !== null) times.push(room.botAt);
+      // Look in on whoever we are waiting for: soon if they are gone, now and then if not.
+      const s = this.awaited();
+      if (s) times.push(s.awayAt ? s.awayAt + COVER_AFTER_MS : Date.now() + 30_000);
+    }
     await this.ctx.storage.setAlarm(Math.min(...times));
   }
 
@@ -283,7 +351,8 @@ export class Room extends Server<Env> {
     const i = room.seats.findIndex((s) => s.token === token);
     return {
       t: "room", code: room.code, now: Date.now(), me: i >= 0 ? i : null, host: this.host(online),
-      seats: room.seats.map((s) => ({ name: s.name, bot: s.bot, online: s.bot || online.has(s.token!) })),
+      seats: room.seats.map((s) => ({ name: s.name, bot: s.bot, online: s.bot || online.has(s.token!), cover: !!s.cover })),
+      speed: room.speed ?? "normal",
       started: room.game !== null,
       game: room.game && i >= 0 ? viewFor(room.game, i) : null,
     };

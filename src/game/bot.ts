@@ -50,7 +50,7 @@ export function botAction(v: GameView, rnd: Rnd): Action | null {
       const next = ph.bid + BID_STEP;
       if (next > limit) return null;
       const jump = limit - ph.bid > 150 ? 50 : BID_STEP;
-      return { t: "bid", auction: ph.auction, amount: ph.bid + jump };
+      return { t: "bid", auction: ph.auction, amount: ph.bid + jump, on: ph.bid };
     }
     case "decide": {
       if (v.turn !== v.me) return null;

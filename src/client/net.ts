@@ -39,7 +39,8 @@ export function useRoom(code: string): RoomLink {
     const receive = (m: ServerMessage) => {
       if (m.t === "room") {
         if (m.now < newest) return; // an older reply that arrived late
-        newest = m.now; setRoom(m); setSkew(m.now - Date.now()); }
+        newest = m.now; bidding = m.game?.phase.t === "bidding"; setRoom(m); setSkew(m.now - Date.now());
+      }
       else {
         setError({ code: m.code, at: Date.now() });
         if (m.code === "no_room") { gone = true; ws.close(); }
@@ -58,11 +59,12 @@ export function useRoom(code: string): RoomLink {
         replies.forEach(receive);
       } catch { setConnected(false); }
     };
+    let asked = 0, bidding = false; // ask more often while the auction clock is running
     const poller = setInterval(async () => {
       polling = !gone && ws.readyState !== WebSocket.OPEN && Date.now() - closedAt > 4000;
-      if (!polling || busy || document.visibilityState !== "visible") return;
-      busy = true; await ask(null); busy = false;
-    }, 1000);
+      if (!polling || busy || document.visibilityState !== "visible" || Date.now() - asked < (bidding ? 550 : 1000)) return;
+      busy = true; asked = Date.now(); await ask(null); busy = false;
+    }, 150);
     backup.current = (m) => { if (polling) void ask(m); };
 
     let heard = Date.now();
