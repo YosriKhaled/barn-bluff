@@ -1,6 +1,6 @@
 /** All sounds are made on the phone with the Web Audio API, so there is nothing to download. */
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { AnimalId } from "../game/config";
+import type { Beast } from "../game/config";
 import { waitingFor, type GameView } from "../game/engine";
 import { store } from "./net";
 
@@ -45,7 +45,8 @@ const saw = (from: number, to: number, at: number, dur: number, soft: number, ga
   ({ type: "sawtooth", from, to, at, dur, soft, gain, wobble });
 const bell = (from: number, at: number, dur = 0.35, gain = 0.22): Tone => ({ type: "triangle", from, at, dur, gain });
 
-const VOICES: Record<AnimalId, Tone[]> = {
+const VOICES: Record<Beast, Tone[]> = {
+  rat: [saw(1500, 2100, 0, 0.09, 4200, 0.16), saw(1700, 2300, 0.13, 0.08, 4200, 0.16), saw(1600, 1200, 0.25, 0.14, 3800, 0.16)],
   rooster: [saw(620, 700, 0, 0.14, 2200), saw(820, 860, 0.17, 0.12, 2400), saw(760, 1040, 0.32, 0.26, 2600), saw(1040, 560, 0.58, 0.5, 2200, 0.3, [14, 30])],
   goose: [saw(330, 250, 0, 0.18, 1300, 0.35), saw(350, 240, 0.26, 0.26, 1300, 0.35)],
   cat: [saw(520, 840, 0, 0.22, 1700, 0.22), saw(840, 430, 0.2, 0.45, 1500, 0.22, [6, 12])],
@@ -60,9 +61,9 @@ const VOICES: Record<AnimalId, Tone[]> = {
 
 const COINS = [0, 0.07, 0.15, 0.22, 0.31].map((at, i): Tone => ({ from: 1900 + (i % 3) * 420, at, dur: 0.16, gain: 0.13 }));
 
-export type Sound = "bid" | "lead" | "turn" | "gavel" | "sale" | "rain" | "bust" | "cards" | "win" | "lose" | "tie" | "set" | "over" | "tick" | AnimalId;
+export type Sound = "bid" | "lead" | "turn" | "gavel" | "sale" | "rain" | "bust" | "cards" | "win" | "lose" | "tie" | "set" | "over" | "tick" | Beast;
 
-const MADE: Record<Exclude<Sound, AnimalId>, { tones?: Tone[]; hisses?: Hiss[] }> = {
+const MADE: Record<Exclude<Sound, Beast>, { tones?: Tone[]; hisses?: Hiss[] }> = {
   bid: { tones: [{ type: "triangle", from: 420, to: 560, dur: 0.11, gain: 0.3 }], hisses: [{ dur: 0.04, freq: 1800, gain: 0.3 }] },
   lead: { tones: [bell(660, 0, 0.14), bell(880, 0.08, 0.2)] },
   turn: { tones: [bell(784, 0, 0.4, 0.28), bell(1047, 0.14, 0.55, 0.28)] },
@@ -81,7 +82,7 @@ const MADE: Record<Exclude<Sound, AnimalId>, { tones?: Tone[]; hisses?: Hiss[] }
 
 /** Exported so a test can render a sound without speakers. */
 export function render(ctx: BaseAudioContext, out: AudioNode, name: Sound, t0: number) {
-  const v = name in VOICES ? { tones: VOICES[name as AnimalId] } : MADE[name as Exclude<Sound, AnimalId>];
+  const v = name in VOICES ? { tones: VOICES[name as Beast] } : MADE[name as Exclude<Sound, Beast>];
   for (const n of v.tones ?? []) tone(ctx, out, t0, n);
   for (const n of ("hisses" in v && v.hisses) || []) hiss(ctx, out, t0, n);
 }
@@ -142,6 +143,13 @@ export function useGameSounds(g: GameView) {
         case "accept": case "win": case "tieWin": play(mine && e.p !== me ? "lose" : "win"); at = 0.8; break;
         case "tie": play("tie"); break;
         case "set": play("set", at); at += 0.9; break;
+        case "rat": play("rat", at); break;
+        case "ratPaid": play("cards"); break;
+        case "ratTaken": play("bust"); at = 1; break;
+        case "ratMoved": play("rat"); play(e.p === me ? "win" : mine ? "lose" : "tie", 0.35); at = 0.9; break;
+        case "premium": play("lead", at); play(e.animal!, at + 0.3); break;
+        case "premiumFree": play("gavel"); at = 0.6; break;
+        case "dove": play("over", at); at += 1.2; break;
         case "over": play("over", at + 0.2); break;
       }
     }

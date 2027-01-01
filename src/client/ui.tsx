@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ANIMALS } from "../game/config";
+import { ANIMALS, MODE_IDS, type Modes } from "../game/config";
 import { sortCards, sum } from "../game/engine";
 import { Animal, GROUND } from "./art";
-import { animalName, cap, cardsN } from "./strings";
+import { animalName, cap, cardsN, modeText } from "./strings";
 
 export function Sheet({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
@@ -73,8 +73,9 @@ export function Purse({ money }: { money: number[] }) {
 }
 
 /** Tap money across from your hand to the table, then confirm. */
-export function MoneyPicker({ money, start = [], need, table, confirm, onConfirm }: {
-  money: number[]; start?: number[]; need?: number; table: string; confirm: (cards: number[]) => string; onConfirm: (cards: number[]) => void;
+export function MoneyPicker({ money, start = [], need, byCount, table, confirm, onConfirm }: {
+  /** byCount: the price is a number of cards, not an amount. */
+  money: number[]; start?: number[]; need?: number; byCount?: boolean; table: string; confirm: (cards: number[]) => string; onConfirm: (cards: number[]) => void;
 }) {
   const [out, setOut] = useState<number[]>(start);
   const [sent, setSent] = useState(false);
@@ -82,30 +83,33 @@ export function MoneyPicker({ money, start = [], need, table, confirm, onConfirm
   const left = [...money];
   for (const c of out) { const i = left.indexOf(c); if (i >= 0) left.splice(i, 1); }
   const total = sum(out);
-  const short = need !== undefined && total < need;
+  const size = byCount ? out.length : total;
+  const short = need !== undefined && size < need, over = need !== undefined && size > need;
   const back = (v: number) => { const o = [...out]; o.splice(o.indexOf(v), 1); setOut(o); };
   return (
     <div className="picker">
       <div className="pile table">
-        <p>{table} <b>{total}</b></p>
+        <p>{table} <b>{byCount ? cardsN(out.length) : total}</b></p>
         <Notes cards={out} onTap={back} hint="Take back" empty="Tap your money below to add it here" />
       </div>
       <div className="pile">
         <p>Still in your hand <b>{sum(left)}</b></p>
         <Notes cards={left} onTap={(v) => setOut([...out, v])} hint="Add" empty="Nothing left in your hand" />
       </div>
-      {need !== undefined && !short && total > need && <p className="warn">You're overpaying by {total - need}. There's no change.</p>}
-      <button className="go" disabled={short || sent} onClick={() => { setSent(true); onConfirm(out); }}>
-        {short ? `Add ${need! - total} more` : confirm(out)}
+      {over && <p className="warn">{byCount ? `That's ${cardsN(size - need!)} too many.` : `You're overpaying by ${size - need!}. There's no change.`}</p>}
+      <button className="go" disabled={short || sent || (byCount && over)} onClick={() => { setSent(true); onConfirm(out); }}>
+        {short ? (byCount ? `Add ${cardsN(need! - size)}` : `Add ${need! - size} more`) : confirm(out)}
       </button>
     </div>
   );
 }
 
-export function RulesSheet({ onClose }: { onClose: () => void }) {
+export function RulesSheet({ onClose, modes }: { onClose: () => void; modes?: Modes }) {
+  const on = MODE_IDS.filter((m) => modes?.[m]);
   return (
     <Sheet title="How to play" onClose={onClose}>
       <div className="rules">
+        {on.length > 0 && <div className="extras"><h3>Extra rules in this game</h3>{on.map((m) => <p key={m}><b>{modeText[m].name}.</b> {modeText[m].about}</p>)}</div>}
         <p>Collect complete sets of four matching animals. Only complete sets score.</p>
         <h3>On your turn</h3>
         <p><b>Run an auction.</b> The top animal is turned over and everyone else bids. When the clock runs out, take the winner's money or pay them that amount and keep the animal.</p>

@@ -1,4 +1,4 @@
-import type { Speed } from "./config";
+import type { Modes, Speed } from "./config";
 import type { Action, GameView, RuleCode } from "./engine";
 
 export const CODE_CHARS = "BCDFGHJKLMNPQRSTVWXZ";
@@ -15,6 +15,7 @@ export type ClientMessage =
   | { t: "start" }
   | { t: "again" }
   | { t: "speed"; speed: Speed }
+  | { t: "modes"; modes: Modes }
   | { t: "force" }
   | { t: "back" }
   | { t: "act"; a: Action };
@@ -30,6 +31,7 @@ export interface RoomView {
   /** cover: the computer is playing for this person until they come back. */
   seats: { name: string; bot: boolean; online: boolean; cover: boolean }[];
   speed: Speed;
+  modes: Modes;
   /** Null in the lobby, and for anyone without a seat. */
   game: GameView | null;
   started: boolean;

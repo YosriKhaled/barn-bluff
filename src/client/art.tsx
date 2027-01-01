@@ -1,4 +1,4 @@
-import type { AnimalId } from "../game/config";
+import type { AnimalId, Beast } from "../game/config";
 
 const INK = "#14284b";
 const eyes = (x1: number, x2: number, y: number, r = 2.6) => (
@@ -6,12 +6,23 @@ const eyes = (x1: number, x2: number, y: number, r = 2.6) => (
 );
 
 /** Ground colour behind each animal. */
-export const GROUND: Record<AnimalId, string> = {
+export const GROUND: Record<Beast, string> = {
+  rat: "#b9c0cf",
   rooster: "#f7a48b", goose: "#8fc7e8", cat: "#c9b6ec", dog: "#9ed8b4", sheep: "#7fb8d9",
   goat: "#e9b872", donkey: "#c5e27d", pig: "#a9d6d0", cow: "#8ecb8a", horse: "#f2b5c4",
 };
 
-const FACE: Record<AnimalId, React.ReactNode> = {
+const FACE: Record<Beast, React.ReactNode> = {
+  rat: <>
+    <circle cx="14" cy="20" r="12" fill="#8c7f86" /><circle cx="50" cy="20" r="12" fill="#8c7f86" />
+    <circle cx="14" cy="20" r="7" fill="#f2a7b5" /><circle cx="50" cy="20" r="7" fill="#f2a7b5" />
+    <path d="M14 30c2-14 34-14 36 0 1 12-10 28-18 30-8-2-19-18-18-30z" fill="#8c7f86" />
+    <path d="M23 44h-14M24 48l-13 5M41 44h14M40 48l13 5" stroke="#14284b" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M28 55h8v6h-8z" fill="#fff" /><path d="M32 55v6" stroke="#14284b" strokeWidth="1" />
+    <circle cx="32" cy="51" r="4.500" fill="#e57f98" />
+    <path d="M18 27l9 4M46 27l-9 4" stroke="#14284b" strokeWidth="2.600" strokeLinecap="round" />
+    {eyes(25, 39, 35, 3)}
+  </>,
   rooster: <>
     <path d="M22 20c-4-8 3-13 7-8 0-8 8-9 9-2 5-5 11 1 6 10z" fill="#d23b2a" />
     <path d="M18 60c-2-22 2-44 15-44s17 22 14 44z" fill="#fff" />
@@ -95,7 +106,7 @@ const FACE: Record<AnimalId, React.ReactNode> = {
   </>,
 };
 
-export function Animal({ id, size = 64, label }: { id: AnimalId; size?: number; label?: string }) {
+export function Animal({ id, size = 64, label }: { id: Beast; size?: number; label?: string }) {
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {FACE[id]}
@@ -109,7 +120,8 @@ interface Build { body: string; dark: string; belly: string; hoof: string; size:
 
 const curl = (d: string, color: string, w = 5) => <path d={d} fill="none" stroke={color} strokeWidth={w} strokeLinecap="round" />;
 
-const BUILD: Record<Exclude<AnimalId, "rooster" | "goose">, Build> = {
+const BUILD: Record<Exclude<Beast, "rooster" | "goose">, Build> = {
+  rat: { body: "#8c7f86", dark: "#6f646b", belly: "#c9bfc4", hoof: "#f2a7b5", size: 0.78, tail: curl("M88 104c26 8 34-10 20-20-9-7-4-18 8-16", "#e59aa8", 5) },
   cat: { body: "#5b5f73", dark: "#474a5c", belly: "#fff", hoof: "#fff", size: 0.84, tail: curl("M88 108c20 2 22-18 14-28-5-7-2-15 5-16", "#5b5f73", 8) },
   dog: { body: "#fff", dark: "#dcd3c8", belly: "#f6efe6", hoof: "#b8703a", size: 0.88, tail: curl("M88 92c12-2 18-12 17-22", "#b8703a", 8), extra: <path d="M88 74c6 8 8 20 4 28-10 2-16-6-15-15 1-7 5-12 11-13z" fill="#b8703a" /> },
   sheep: { body: "#fff", dark: "#2c3144", belly: "#fff", hoof: "#1f2333", size: 0.95, tail: <circle cx="96" cy="84" r="8" fill="#f2eee6" />,
@@ -140,7 +152,7 @@ function Quad({ b }: { b: Build }) {
 const foot = (x: number) => <path d={`M${x} 104v16m0 0l-8 6m8-6v7m0-7l8 6`} stroke="#f58220" strokeWidth="4.5" strokeLinecap="round" fill="none" />;
 
 /** A whole animal, standing. Head, tail and eyes move with CSS. */
-export function Pet({ id, label, className = "" }: { id: AnimalId; label?: string; className?: string }) {
+export function Pet({ id, label, className = "", prize }: { id: Beast; label?: string; className?: string; prize?: boolean }) {
   const size = id === "rooster" ? 0.84 : id === "goose" ? 0.9 : BUILD[id].size;
   return (
     <svg className={`pet ${className}`} viewBox="0 -10 120 142" preserveAspectRatio="xMidYMax meet" role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
@@ -157,6 +169,7 @@ export function Pet({ id, label, className = "" }: { id: AnimalId; label?: strin
           <path d="M26 80c9-5 20 0 22 11-7 9-18 9-24 2zM94 80c-9-5-20 0-22 11 7 9 18 9 24 2z" fill="#d3dfe7" />
         </> : <Quad b={BUILD[id]} />}
         <g className="head"><g transform="translate(28 1)">{FACE[id]}</g></g>
+        {prize && <g transform="translate(60 84)"><path d="M-8 8l-5 22 8-4 5 6 5-6 8 4-5-22z" fill="#2d7fc2" />{Array.from({ length: 12 }, (_, i) => <ellipse key={i} cy="-13" rx="5" ry="7" fill="#2d7fc2" transform={`rotate(${i * 30})`} />)}<circle r="12" fill="#fff" /><path d="M0-9l2.700 5.700 6.300.8-4.600 4.300 1.200 6.200L0 4l-5.600 3 1.200-6.200L-9-3.500l6.300-.8z" fill="#ffb41f" /></g>}
       </g>
     </svg>
   );
@@ -228,7 +241,7 @@ export function Rosette({ text, color = "#2d7fc2" }: { text: string; color?: str
   );
 }
 
-const PADDLE = ["#2d7fc2", "#d8452f", "#2f9a55", "#8b4fb8", "#e5801a"];
+const PADDLE = ["#2d7fc2", "#d8452f", "#2f9a55", "#8b4fb8", "#e5801a", "#16857f"];
 /** Each player's auction paddle. Shows their initial, or their bid while it stands. */
 export function Paddle({ seat, text, up }: { seat: number; text: string; up?: boolean }) {
   return (

@@ -1,8 +1,8 @@
 import { Server, getServerByName, routePartykitRequest, type Connection, type WSMessage } from "partyserver";
 import { botAction } from "../game/bot";
-import { CLOCKS, COVER_AFTER_MS, FORCE_AFTER_MS, MAX_PLAYERS, MIN_PLAYERS, type Speed } from "../game/config";
+import { CLOCKS, COVER_AFTER_MS, FORCE_AFTER_MS, MAX_PLAYERS, MIN_PLAYERS, MODE_IDS, NO_MODES, type Modes, type Speed } from "../game/config";
 import {
-  RuleError, addEvent, apply, newGame, tick, viewFor, waitingFor, type GameState, type Rnd,
+  RuleError, addEvent, apply, newGame, tick, upgrade, viewFor, waitingFor, type GameState, type Rnd,
 } from "../game/engine";
 import { CODE_CHARS, CODE_RE, NAME_MAX, type ClientMessage, type ErrorCode, type RoomView, type ServerMessage } from "../game/protocol";
 
@@ -14,12 +14,12 @@ interface Seat {
   /** When this person was first seen to be disconnected. */
   awayAt?: number | null;
 }
-interface Stored { code: string; seats: Seat[]; game: GameState | null; botAt: number | null; touched: number; speed?: Speed }
+interface Stored { code: string; seats: Seat[]; game: GameState | null; botAt: number | null; touched: number; speed?: Speed; modes?: Modes }
 
 const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STALE_MS = 75_000;
 const POLL_STALE_MS = 10_000;
-const BOT_NAMES = ["Clover", "Barley", "Pickle", "Turnip"];
+const BOT_NAMES = ["Clover", "Barley", "Pickle", "Turnip", "Radish"];
 
 /** Cryptographic randomness, so nobody can predict the deck. */
 const rnd: Rnd = () => crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32;
@@ -46,6 +46,7 @@ export class Room extends Server<Env> {
     // Answered by the platform without waking the room.
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.room = (await this.ctx.storage.get<Stored>("room")) ?? null;
+    if (this.room?.game) this.room.game = upgrade(this.room.game);
   }
 
   /** Reserve this code. False if it is already in use. */
@@ -178,6 +179,11 @@ export class Room extends Server<Env> {
         if (room.game || !Object.hasOwn(CLOCKS, msg.speed)) throw new Refusal("bad");
         room.speed = msg.speed;
         return;
+      case "modes":
+        if (!isHost) throw new Refusal("not_host");
+        if (room.game || !msg.modes || typeof msg.modes !== "object") throw new Refusal("bad");
+        room.modes = Object.fromEntries(MODE_IDS.map((id) => [id, msg.modes[id] === true])) as Modes;
+        return;
       case "kick":
         if (!isHost) throw new Refusal("not_host");
         if (room.game || msg.seat === me || !room.seats[msg.seat]) throw new Refusal("bad");
@@ -196,7 +202,7 @@ export class Room extends Server<Env> {
         if (!isHost) throw new Refusal("not_host");
         if (room.game) throw new Refusal("started");
         if (room.seats.length < MIN_PLAYERS) throw new Refusal("too_few");
-        this.setGame(newGame(room.seats, rnd, Date.now(), CLOCKS[room.speed ?? "normal"]));
+        this.setGame(newGame(room.seats, rnd, Date.now(), CLOCKS[room.speed ?? "normal"], room.modes ?? NO_MODES));
         return;
       case "again":
         if (!isHost) throw new Refusal("not_host");
@@ -235,7 +241,7 @@ export class Room extends Server<Env> {
     this.room!.game = g;
     // Long enough for people to read a result, and to answer a bid before the price moves again.
     const pause = g.phase.t === "turn" ? 2800 : g.phase.t === "bidding" ? 1500 : 1000;
-    this.room!.botAt = this.readyBots().length ? Date.now() + pause + Math.floor(rnd() * 1300) : null;
+    this.room!.botAt = g.phase.t === "count" ? Date.now() + 500 : this.readyBots().length ? Date.now() + pause + Math.floor(rnd() * 1300) : null;
   }
 
   /** Let the computer play this seat until its owner is back. */
@@ -279,7 +285,7 @@ export class Room extends Server<Env> {
     const g = this.room?.game;
     if (!g) return [];
     return g.players.flatMap((p, seat) => {
-      const action = p.bot || this.room!.seats[seat]?.cover ? botAction(viewFor(g, seat), rnd) : null;
+      const action = p.bot || this.room!.seats[seat]?.cover ? botAction(viewFor(g, seat), rnd, Date.now()) : null;
       return action ? [{ seat, action }] : [];
     });
   }
@@ -289,7 +295,8 @@ export class Room extends Server<Env> {
     if (!room.game || room.botAt === null || now < room.botAt || this.humansOnline() === 0) return;
     const ready = this.readyBots();
     const pick = ready[Math.floor(rnd() * ready.length)];
-    if (!pick) { room.botAt = null; return; }
+    // During a countdown the price keeps falling, so look again at the next number.
+    if (!pick) { room.botAt = room.game.phase.t === "count" ? now + 400 + Math.floor(rnd() * 500) : null; return; }
     try { this.setGame(apply(room.game, pick.seat, pick.action, now)); }
     catch (e) { console.error("bot", e); room.botAt = now + 2000; }
   }
@@ -331,7 +338,7 @@ export class Room extends Server<Env> {
     const room = this.room!;
     await this.ctx.storage.put("room", room);
     const times = [Math.max(room.touched, Date.now() - ROOM_LIFETIME_MS + 3_600_000) + ROOM_LIFETIME_MS];
-    if (room.game?.phase.t === "bidding") times.push(room.game.phase.endsAt);
+    if (room.game?.phase.t === "bidding" || room.game?.phase.t === "count") times.push(room.game.phase.endsAt);
     if (this.humansOnline(except) > 0) {
       if (room.botAt !== null) times.push(room.botAt);
       // Look in on whoever we are waiting for: soon if they are gone, now and then if not.
@@ -353,6 +360,7 @@ export class Room extends Server<Env> {
       t: "room", code: room.code, now: Date.now(), me: i >= 0 ? i : null, host: this.host(online),
       seats: room.seats.map((s) => ({ name: s.name, bot: s.bot, online: s.bot || online.has(s.token!), cover: !!s.cover })),
       speed: room.speed ?? "normal",
+      modes: room.modes ?? NO_MODES,
       started: room.game !== null,
       game: room.game && i >= 0 ? viewFor(room.game, i) : null,
     };

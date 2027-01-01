@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import qrcode from "qrcode-generator";
-import { CLOCKS, MAX_PLAYERS, MIN_PLAYERS, type Speed } from "../game/config";
+import { CLOCKS, EDITIONS, MAX_PLAYERS, MIN_PLAYERS, MODE_IDS, withModes, type EditionId, type ModeId, type Modes, type Speed } from "../game/config";
 import { CODE_CHARS, CODE_RE, NAME_MAX } from "../game/protocol";
 import { Barn, Bunting, Paddle, Pet, TagShape } from "./art";
 import { Game } from "./Game";
 import { createRoom, store, useRoom, type RoomLink } from "./net";
-import { errors, speedName } from "./strings";
-import { RulesSheet } from "./ui";
+import { editionText, errors, modeText, speedName } from "./strings";
+import { RulesSheet, Sheet } from "./ui";
 
 const codeFromUrl = () => {
   const c = decodeURIComponent(location.pathname.slice(1)).toUpperCase();
@@ -160,6 +160,7 @@ function Lobby({ link, exit }: { link: RoomLink; exit: () => void }) {
   const url = `${location.origin}/${room.code}`;
   const [copied, setCopied] = useState(false);
   const [rules, setRules] = useState(false);
+  const [picking, setPicking] = useState(false);
   const host = room.me === room.host;
   const missing = MIN_PLAYERS - room.seats.length;
   const share = async () => {
@@ -188,6 +189,10 @@ function Lobby({ link, exit }: { link: RoomLink; exit: () => void }) {
         ))}
         {host && room.seats.length < MAX_PLAYERS && <li className="open"><button onClick={() => link.send({ t: "bot" })}><span aria-hidden>+</span>Add a computer player</button></li>}
       </ul>
+      <button className="mode" onClick={() => setPicking(true)}>
+        <span><b>{modesTitle(room.modes)}</b><small>{modesAbout(room.modes)}</small></span>
+        <u>{host ? "Change" : "See rules"}</u>
+      </button>
       <fieldset className="speed" disabled={!host}>
         <legend>Auction speed</legend>
         {(Object.keys(CLOCKS) as Speed[]).map((k) => (
@@ -203,7 +208,38 @@ function Lobby({ link, exit }: { link: RoomLink; exit: () => void }) {
           <button className="plain" onClick={() => { link.send({ t: "leave" }); exit(); }}>Leave</button>
         </div>
       </div>
-      {rules && <RulesSheet onClose={() => setRules(false)} />}
+      {rules && <RulesSheet modes={room.modes} onClose={() => setRules(false)} />}
+      {picking && <ModeSheet modes={room.modes} host={host} onChange={(modes) => link.send({ t: "modes", modes })} onClose={() => setPicking(false)} />}
     </main>
+  );
+}
+
+const on = (m: Modes) => MODE_IDS.filter((id) => m[id]);
+const editionOf = (m: Modes) => (Object.keys(EDITIONS) as EditionId[]).find((e) => MODE_IDS.every((id) => m[id] === (EDITIONS[e] as readonly ModeId[]).includes(id)));
+const modesTitle = (m: Modes) => { const e = editionOf(m); return e ? `${editionText[e].name} game` : "Your own mix"; };
+const modesAbout = (m: Modes) => { const e = editionOf(m); return e ? editionText[e].about : on(m).map((id) => modeText[id].name).join(", "); };
+
+/** Pick an edition, or switch single rules on and off. */
+function ModeSheet({ modes, host, onChange, onClose }: { modes: Modes; host: boolean; onChange: (m: Modes) => void; onClose: () => void }) {
+  const current = editionOf(modes);
+  return (
+    <Sheet title="Game modes" onClose={onClose}>
+      {!host && <p>Only the host can change these.</p>}
+      <fieldset className="editions" disabled={!host}>
+        <legend className="hidden">Edition</legend>
+        {(Object.keys(EDITIONS) as EditionId[]).map((e) => (
+          <label key={e}><input type="radio" name="edition" checked={current === e} onChange={() => onChange(withModes(...EDITIONS[e]))} /><span><b>{editionText[e].name}</b><small>{editionText[e].about}</small></span></label>
+        ))}
+      </fieldset>
+      <h3>Or mix your own</h3>
+      <ul className="switches">
+        {MODE_IDS.map((id) => (
+          <li key={id}>
+            <label><span><b>{modeText[id].name}</b><small>{modeText[id].about}</small></span><input type="checkbox" role="switch" checked={modes[id]} disabled={!host} onChange={(e) => onChange({ ...modes, [id]: e.target.checked })} /></label>
+          </li>
+        ))}
+      </ul>
+      <button className="go" onClick={onClose}>Done</button>
+    </Sheet>
   );
 }

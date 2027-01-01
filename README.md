@@ -1,6 +1,6 @@
 # Barn Bluff
 
-A bidding and bluffing card game for 3 to 5 people, each on their own phone. It runs in the browser: share a link and play, with nothing to install.
+A bidding and bluffing card game for 3 to 6 people, each on their own phone. It runs in the browser: share a link and play, with nothing to install.
 
 ## Put it online
 
@@ -15,7 +15,7 @@ Every push to `main` deploys again.
 ```sh
 npm install
 npm run dev        # http://localhost:8787
-npm test           # rules, hidden information, 600 simulated games
+npm test           # rules, hidden information, 900 simulated games
 npm run typecheck
 ```
 
@@ -28,6 +28,10 @@ npm run typecheck
 | `src/game/bot.ts` | Computer players. They only get the same view a person gets. |
 | `src/server/index.ts` | One Cloudflare Durable Object per room: seats, clock, saving, reconnects. |
 | `src/client/` | The phone interface. Artwork is in `art.tsx`, sounds in `sound.ts`, effects in `fx.tsx`. Wording is in `strings.ts` and the screens themselves. |
+
+## Game modes
+
+The host picks an edition in the lobby, or switches single rules on and off: quick game, double auctions, rats, premium animals, extra auction, dove bonus, simple scoring and money counts. They are listed in `src/game/config.ts`, explained in `src/client/strings.ts` and enforced in `src/game/engine.ts`.
 
 ## How money stays hidden
 
